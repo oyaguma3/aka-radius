@@ -37,6 +37,8 @@ deployments/audit/
 # 取得先の登録簿と、取得先ごとの証明書・秘密鍵（例のファイルだけ管理する）
 deployments/sources/*
 !deployments/sources/sources.example.json
+deployments/pseudonym/*
+!deployments/pseudonym/.gitkeep
 
 # Claude Code
 .claude/

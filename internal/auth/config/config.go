@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/oyaguma3/aka-radius/internal/envconf"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
@@ -39,7 +40,29 @@ type Config struct {
 
 	// Guard は要求の期限と同時に処理する上限（RADIUS_REQUEST_TIMEOUT、RADIUS_MAX_INFLIGHT）
 	Guard radiussrv.GuardConfig
+
+	// IdentityIssue は、フル認証の Challenge で端末に渡す次の ID（RADIUS_IDENTITY_ISSUE。none・pseudonym・reauth・both、既定 none）
+	IdentityIssue IdentityIssue
+	// PseudonymKeysFile は仮名の鍵のファイル（RADIUS_PSEUDONYM_KEYS_FILE、既定 /etc/aka-radius/pseudonym/keys）。
+	// なければ仮名を読まない（発行する設定でなければ起動する）
+	PseudonymKeysFile string
+	// PseudonymMaxAge は仮名の期限（RADIUS_PSEUDONYM_MAX_AGE、既定 720h。0 は期限なし）
+	PseudonymMaxAge time.Duration
 }
+
+// IdentityIssue は、端末に渡す次の ID の種類。
+type IdentityIssue string
+
+const (
+	IssueNone      IdentityIssue = "none"
+	IssuePseudonym IdentityIssue = "pseudonym"
+	IssueReauth    IdentityIssue = "reauth"
+	IssueBoth      IdentityIssue = "both"
+)
+
+// Pseudonym は仮名を渡すか、Reauth は再認証 ID を渡すかを返す。
+func (i IdentityIssue) Pseudonym() bool { return i == IssuePseudonym || i == IssueBoth }
+func (i IdentityIssue) Reauth() bool    { return i == IssueReauth || i == IssueBoth }
 
 // Load は環境変数から設定を読み込む
 func Load() (*Config, error) {
@@ -53,6 +76,12 @@ func Load() (*Config, error) {
 		ListenAddr:     envconf.String("RADIUS_AUTH_LISTEN_ADDR", ":1812"),
 		NetworkName:    envconf.String("RADIUS_EAP_AKA_PRIME_NETWORK_NAME", "WLAN"),
 		SourcesFile:    envconf.String("RADIUS_SOURCES_FILE", "/etc/aka-radius/sources/sources.json"),
+
+		IdentityIssue:     IdentityIssue(envconf.String("RADIUS_IDENTITY_ISSUE", string(IssueNone))),
+		PseudonymKeysFile: envconf.String("RADIUS_PSEUDONYM_KEYS_FILE", "/etc/aka-radius/pseudonym/keys"),
+	}
+	if cfg.PseudonymMaxAge, err = envconf.Duration("RADIUS_PSEUDONYM_MAX_AGE", 720*time.Hour, 0, 87600*time.Hour); err != nil {
+		return nil, err
 	}
 	if cfg.StampVendorID, cfg.StampVendorType, err = envconf.StampVendor(); err != nil {
 		return nil, err
@@ -70,6 +99,11 @@ func Load() (*Config, error) {
 func (c *Config) validate() error {
 	if strings.TrimSpace(c.NetworkName) == "" {
 		return errors.New("RADIUS_EAP_AKA_PRIME_NETWORK_NAME must not be empty")
+	}
+	switch c.IdentityIssue {
+	case "", IssueNone, IssuePseudonym, IssueReauth, IssueBoth: // 空（Config をコードで作ったとき）は none と同じ
+	default:
+		return errors.New("RADIUS_IDENTITY_ISSUE must be none, pseudonym, reauth or both")
 	}
 	return nil
 }

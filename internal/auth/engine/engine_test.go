@@ -65,7 +65,7 @@ func (f *fakeCtxStore) Create(_ context.Context, id string, c *session.EAPContex
 	f.m[id] = map[string]any{
 		"imsi": c.IMSI, "stage": c.Stage, "eap_type": c.EAPType, "identity": c.Identity, "source_id": c.SourceID,
 		"tenant_id": c.TenantID, "rule_index": c.RuleIndex, "vlan_id": c.VlanID, "session_timeout": c.SessionTimeout,
-		"permanent_id_requested": c.PermanentIDRequested,
+		"permanent_id_requested": c.PermanentIDRequested, "fullauth_id_requested": c.FullAuthIDRequested,
 	}
 	return nil
 }
@@ -92,6 +92,8 @@ func (f *fakeCtxStore) Get(_ context.Context, id string) (*session.EAPContext, e
 	c.XRES, _ = m["xres"].(string)
 	c.Kaut, _ = m["k_aut"].(string)
 	c.MSK, _ = m["msk"].(string)
+	c.PermanentIDRequested, _ = m["permanent_id_requested"].(bool)
+	c.FullAuthIDRequested, _ = m["fullauth_id_requested"].(bool)
 	return c, nil
 }
 
@@ -727,12 +729,17 @@ func TestEngine_ContextStoreErrors(t *testing.T) {
 		wantReject(t, env.eng.Process(context.Background(), env.request("", identityMsg(1, "2p"+testRealm), "")))
 		wantLog(t, logs, "EAP_CTX_CREATE_ERR")
 	})
-	t.Run("仮名の会話を更新できない", func(t *testing.T) {
+	t.Run("2 回目の ID の要求で会話を更新できない", func(t *testing.T) {
 		logs := captureLogs(t)
 		env := newEnv(t)
+		res := env.eng.Process(context.Background(), env.request("", identityMsg(1, "4r"+testRealm), ""))
+		if res.Action != eap.ActionChallenge {
+			t.Fatalf("result = %+v, want AKA-Identity request", res)
+		}
 		env.ctx.updateErr = errors.New("valkey down")
-		wantReject(t, env.eng.Process(context.Background(), env.request("", identityMsg(1, "2p"+testRealm), "")))
-		wantLog(t, logs, "EAP_CTX_UPDATE_ERR")
+		wantReject(t, env.eng.Process(context.Background(), env.request("",
+			akaMsg(2, eapaka.TypeAKA, eapaka.SubtypeIdentity, &eapaka.AtIdentity{Identity: "2p" + testRealm}), testTraceID)))
+		wantLog(t, logs, "EAP_CTX_CREATE_ERR")
 	})
 }
 

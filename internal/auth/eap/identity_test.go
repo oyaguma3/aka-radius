@@ -163,8 +163,8 @@ func TestRequiresFullAuth_Permanent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("予期しないエラー: %v", err)
 			}
-			if id.RequiresFullAuth() {
-				t.Error("永続IDはRequiresFullAuth()=falseであるべき")
+			if id.IsPseudonym() || id.IsReauth() || id.Kind() != "permanent" {
+				t.Error("永続IDは仮名でも再認証IDでもない")
 			}
 		})
 	}
@@ -184,8 +184,8 @@ func TestRequiresFullAuth_Pseudonym(t *testing.T) {
 			if err != nil {
 				t.Fatalf("予期しないエラー: %v", err)
 			}
-			if !id.RequiresFullAuth() {
-				t.Error("仮名IDはRequiresFullAuth()=trueであるべき")
+			if !id.IsPseudonym() || id.IsReauth() || id.Kind() != "pseudonym" {
+				t.Error("仮名IDはIsPseudonym()=trueであるべき")
 			}
 		})
 	}
@@ -205,8 +205,8 @@ func TestRequiresFullAuth_Reauth(t *testing.T) {
 			if err != nil {
 				t.Fatalf("予期しないエラー: %v", err)
 			}
-			if !id.RequiresFullAuth() {
-				t.Error("再認証IDはRequiresFullAuth()=trueであるべき")
+			if !id.IsReauth() || id.IsPseudonym() || id.Kind() != "reauth" {
+				t.Error("再認証IDはIsReauth()=trueであるべき")
 			}
 		})
 	}

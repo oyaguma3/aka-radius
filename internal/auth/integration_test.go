@@ -89,7 +89,7 @@ func startAuth(t *testing.T) *itEnv {
 		t.Fatal(err)
 	}
 	cfg.ListenAddr = pc.LocalAddr().String()
-	srv := newServer(cfg, vc, registry)
+	srv := newServer(cfg, vc, registry, nil)
 	go func() { _ = srv.Serve(pc) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

@@ -21,6 +21,8 @@ type EAPContext struct {
 	SourceID             string `redis:"source_id"` // ベクターを取った取得先（再同期で同じ取得先に要求する）
 	ResyncCount          int    `redis:"resync_count"`
 	PermanentIDRequested bool   `redis:"permanent_id_requested"`
+	// FullAuthIDRequested は、AT_FULLAUTH_ID_REQ で仮名か永続 ID を求めたか（再認証 ID を受けたとき）
+	FullAuthIDRequested bool `redis:"fullauth_id_requested"`
 	// Identity は鍵の導出に使う端末の Identity（最後の AT_IDENTITY か EAP-Response/Identity。RFC 4187 §7）
 	Identity string `redis:"identity"`
 	// TenantID・RuleIndex は、ベクターを取る前の判定で使った刻印のテナントと、採ったルールの番号（MVP の設計概要 §6.1）

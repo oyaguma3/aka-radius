@@ -49,9 +49,16 @@ services:
       # 要求 1 つの処理の期限と、同時に処理する要求の上限（MVP の設計概要 §4）
       RADIUS_REQUEST_TIMEOUT: ${RADIUS_REQUEST_TIMEOUT:-4s}
       RADIUS_MAX_INFLIGHT: ${RADIUS_MAX_INFLIGHT:-256}
+      # フル認証のときに端末に渡す次の ID（none・pseudonym・reauth・both）と、仮名の鍵のファイル・仮名の期限（MVP の設計概要 §8.5）。
+      # 鍵のファイルは SIGHUP で読み直す。仮名を渡す設定で鍵のファイルがなければ起動しない
+      RADIUS_IDENTITY_ISSUE: ${RADIUS_IDENTITY_ISSUE:-none}
+      RADIUS_PSEUDONYM_KEYS_FILE: /etc/aka-radius/pseudonym/keys
+      RADIUS_PSEUDONYM_MAX_AGE: ${RADIUS_PSEUDONYM_MAX_AGE:-720h}
     volumes:
       # 取得先の登録簿（sources.json）と、取得先ごとのクライアント証明書・鍵・サーバーの CA（中身は .gitignore 対象）
       - ./sources:/etc/aka-radius/sources:ro
+      # 仮名の鍵のファイル（pseudonym/keys。中身は .gitignore 対象。Valkey のバックアップとは別に保管する）
+      - ./pseudonym:/etc/aka-radius/pseudonym:ro
     depends_on:
       valkey:
         condition: service_healthy
