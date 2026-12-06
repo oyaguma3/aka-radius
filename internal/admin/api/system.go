@@ -41,10 +41,12 @@ type statusJSON struct {
 	// ClientCount は RADIUS クライアントの数
 	ClientCount int64 `json:"clientCount"`
 	// SessionCount・SessionsCountedAt は acct が 1 時間ごとの掃除で数えたセッションの数と、数えた時刻（まだ数えていなければ返さない）
-	SessionCount      *int64             `json:"sessionCount,omitempty"`
-	SessionsCountedAt *time.Time         `json:"sessionsCountedAt,omitempty"`
-	Sources           []sourceStatusJSON `json:"sources"`
-	SourcesLoadedAt   time.Time          `json:"sourcesLoadedAt"`
+	SessionCount *int64 `json:"sessionCount,omitempty"`
+	// ReauthContextCount は、高速再認証の文脈のある加入者の数
+	ReauthContextCount int64              `json:"reauthContextCount"`
+	SessionsCountedAt  *time.Time         `json:"sessionsCountedAt,omitempty"`
+	Sources            []sourceStatusJSON `json:"sources"`
+	SourcesLoadedAt    time.Time          `json:"sourcesLoadedAt"`
 	// StampVendorID・StampVendorType はテナントの刻印の Vendor-Id と Vendor-Type（auth と同じ環境変数）
 	StampVendorID   uint32 `json:"stampVendorId"`
 	StampVendorType int    `json:"stampVendorType"`
@@ -102,6 +104,13 @@ func (h *Handler) getStatus(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
+	var reauthCount int64
+	if h.Reauth != nil {
+		if reauthCount, err = h.Reauth.Count(ctx, time.Now()); err != nil {
+			h.internalError(w, r, err)
+			return
+		}
+	}
 	adminClients, adminLoadedAt := h.AdminClients()
 	out := statusJSON{
 		Version:              Version,
@@ -109,6 +118,7 @@ func (h *Handler) getStatus(w http.ResponseWriter, r *http.Request) {
 		NodeName:             h.NodeName,
 		StartedAt:            h.StartedAt.UTC(),
 		SubscriberCount:      count,
+		ReauthContextCount:   reauthCount,
 		ClientCount:          clientCount,
 		Sources:              make([]sourceStatusJSON, len(infos)),
 		SourcesLoadedAt:      loadedAt.UTC(),

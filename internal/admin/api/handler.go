@@ -1,4 +1,4 @@
-// Package api は管理API 2.0.0（/admin/v2）を提供する（MVP の設計概要 §11）。
+// Package api は管理API 2.1.0（/admin/v2）を提供する（MVP の設計概要 §11）。
 // API 仕様は docs/openapi/admin-api.yaml を参照。作法（ProblemDetails の cause、X-Operator-Id、X-Trace-ID、
 // JSON Merge Patch、カーソルの一覧）は aka-vecgen の管理API にそろえる。
 package api
@@ -25,7 +25,7 @@ import (
 )
 
 // Version は管理API の版（/status の version）。
-const Version = "2.0.0"
+const Version = "2.1.0"
 
 const maxBodyBytes = 256 << 10
 
@@ -46,7 +46,9 @@ type Handler struct {
 	Sessions *sessions.Store
 	Usage    *usage.Store
 	Clients  *clients.Store
-	Sources  Sources
+	// Reauth は高速再認証の文脈（消す口と、/status の数。nil なら数は 0 で、消す口は何もしない）
+	Reauth  ReauthStore
+	Sources Sources
 	// SourceStatus は遮断器の状態の報告
 	SourceStatus SourceStatus
 	Audit        *audit.Recorder
@@ -63,6 +65,12 @@ type Handler struct {
 	StampVendorType byte
 }
 
+// ReauthStore は高速再認証の文脈を消し、数える（reauth.Store）。
+type ReauthStore interface {
+	DeleteByIMSI(ctx context.Context, imsi string) (bool, error)
+	Count(ctx context.Context, now time.Time) (int64, error)
+}
+
 // Routes は管理API のルーティングを返す。
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
@@ -76,6 +84,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("DELETE /admin/v2/subscribers/{imsi}", h.deleteSubscriber)
 	mux.HandleFunc("PUT /admin/v2/subscribers/{imsi}/state", h.setSubscriberState)
 	mux.HandleFunc("POST /admin/v2/subscribers/{imsi}/reinstate", h.reinstateSubscriber)
+	mux.HandleFunc("DELETE /admin/v2/subscribers/{imsi}/reauth", h.clearSubscriberReauth)
 
 	mux.HandleFunc("GET /admin/v2/sessions", h.listSessions)
 	mux.HandleFunc("GET /admin/v2/usage", h.listUsage)

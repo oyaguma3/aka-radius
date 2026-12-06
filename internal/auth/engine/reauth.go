@@ -71,7 +71,7 @@ func (e *EngineImpl) storeReauthContext(ctx context.Context, traceID string, eap
 	}
 	err := errors.Join(err1, err2, err3)
 	if err == nil {
-		err = e.reauth.Put(ctx, c, c.FullAuthAt.Add(e.cfg.ReauthMaxAge).Sub(now))
+		err = e.reauth.Put(ctx, c, c.FullAuthAt.Add(e.cfg.ReauthMaxAge).Sub(now), now)
 	}
 	if err != nil {
 		slog.Warn("高速再認証の文脈を置けない（次はフル認証になる）",

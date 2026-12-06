@@ -50,7 +50,7 @@ type UsageRecorder interface {
 
 // ReauthStore は高速再認証の文脈を置き、取り出す（reauth.Store）。
 type ReauthStore interface {
-	Put(ctx context.Context, c reauth.Context, ttl time.Duration) error
+	Put(ctx context.Context, c reauth.Context, ttl time.Duration, now time.Time) error
 	Take(ctx context.Context, id string) (reauth.Context, error)
 }
 

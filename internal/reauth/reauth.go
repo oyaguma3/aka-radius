@@ -2,6 +2,7 @@
 //
 //	reauth:{再認証 ID}       Hash   文脈。期限はフル認証からの残りの時間
 //	reauth:imsi:{IMSI}       String その IMSI の今の再認証 ID（文脈は IMSI ごとに 1 つ）
+//	reauth:index             Sorted Set 文脈のある IMSI（スコアは期限の Unix 秒。数を数えるのに使う）
 //
 // 再認証 ID は 1 回で使い切る（Take で取り出すと消える）。成功のたびに、次の再認証 ID で新しい文脈を置く。
 // 文脈の鍵（EAP-AKA は MK、EAP-AKA' は K_re。あわせて K_encr と K_aut）は、鍵のファイルの鍵から導いた鍵で包んで持つ。
@@ -26,6 +27,8 @@ const (
 	// 再認証 ID は 4 か 8 で始まるので、2 つのキーはぶつからない
 	KeyPrefix     = "reauth:"
 	IMSIKeyPrefix = "reauth:imsi:"
+	// IndexKey は文脈のある IMSI の索引（Sorted Set。スコアは期限）
+	IndexKey = "reauth:index"
 
 	// PrefixAKA・PrefixAKAPrime は再認証 ID の先頭の文字（3GPP TS 23.003）
 	PrefixAKA      = '4'
@@ -83,10 +86,14 @@ func IMSIKey(imsi string) string { return IMSIKeyPrefix + imsi }
 // DropScript は、Lua の中でその IMSI の文脈を消す断片を返す（加入者の変更の Lua に足す）。
 // imsiKey は reauth:imsi:{IMSI} を指す式（例 KEYS[2]）、prefix は KeyPrefix を指す式（例 ARGV[5]）。
 func DropScript(imsiKey, prefix string) string {
+	// IMSI のキーは <prefix>imsi:<IMSI>、索引は <prefix>index
 	return `
 do
   local rid = redis.call('GET', ` + imsiKey + `)
-  if rid then redis.call('DEL', ` + imsiKey + `, ` + prefix + ` .. rid) end
+  if rid then
+    redis.call('DEL', ` + imsiKey + `, ` + prefix + ` .. rid)
+    redis.call('ZREM', ` + prefix + ` .. 'index', string.sub(` + imsiKey + `, string.len(` + prefix + `) + 6))
+  end
 end
 `
 }
@@ -103,19 +110,21 @@ func NewStore(rdb redis.Cmdable, keys *pseudonym.Holder) *Store {
 }
 
 // putScript は文脈を置く。その IMSI の前の文脈は消す（IMSI ごとに 1 つ）。
-// KEYS[1] 文脈、KEYS[2] IMSI のキー。ARGV[1] 期限（秒）、ARGV[2] 再認証 ID、ARGV[3] KeyPrefix、ARGV[4]〜 項目と値。
+// KEYS[1] 文脈、KEYS[2] IMSI のキー、KEYS[3] 索引。
+// ARGV[1] 期限（秒）、ARGV[2] 再認証 ID、ARGV[3] KeyPrefix、ARGV[4] 期限の時刻（Unix 秒）、ARGV[5] IMSI、ARGV[6]〜 項目と値。
 var putScript = redis.NewScript(`
 local old = redis.call('GET', KEYS[2])
 if old and old ~= ARGV[2] then redis.call('DEL', ARGV[3] .. old) end
 redis.call('DEL', KEYS[1])
-redis.call('HSET', KEYS[1], unpack(ARGV, 4))
+redis.call('HSET', KEYS[1], unpack(ARGV, 6))
 redis.call('EXPIRE', KEYS[1], ARGV[1])
 redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[1])
+redis.call('ZADD', KEYS[3], ARGV[4], ARGV[5])
 return 1
 `)
 
-// Put は文脈を置く。ttl は残りの期限（1 秒に満たなければ置かない）。
-func (s *Store) Put(ctx context.Context, c Context, ttl time.Duration) error {
+// Put は文脈を置く。ttl は残りの期限（1 秒に満たなければ置かない）。now は索引の期限の計算に使う今の時刻。
+func (s *Store) Put(ctx context.Context, c Context, ttl time.Duration, now time.Time) error {
 	secs := int64(ttl / time.Second)
 	if secs < 1 {
 		return nil
@@ -133,7 +142,7 @@ func (s *Store) Put(ctx context.Context, c Context, ttl time.Duration) error {
 	if err != nil {
 		return fmt.Errorf("put reauth context: %w", err)
 	}
-	err = putScript.Run(ctx, s.rdb, []string{Key(c.ID), IMSIKey(c.IMSI)}, secs, c.ID, KeyPrefix,
+	err = putScript.Run(ctx, s.rdb, []string{Key(c.ID), IMSIKey(c.IMSI), IndexKey}, secs, c.ID, KeyPrefix, now.Unix()+secs, c.IMSI,
 		"imsi", c.IMSI,
 		"eap_type", int(c.EAPType),
 		"keys", base64.RawStdEncoding.EncodeToString(sealed),
@@ -150,7 +159,7 @@ func (s *Store) Put(ctx context.Context, c Context, ttl time.Duration) error {
 }
 
 // takeScript は文脈を取り出して消す（1 回で使い切り）。なければ空を返す。
-// KEYS[1] 文脈。ARGV[1] IMSIKeyPrefix、ARGV[2] 再認証 ID。
+// KEYS[1] 文脈、KEYS[2] 索引。ARGV[1] IMSIKeyPrefix、ARGV[2] 再認証 ID。
 var takeScript = redis.NewScript(`
 local f = redis.call('HGETALL', KEYS[1])
 if #f == 0 then return f end
@@ -159,13 +168,16 @@ local imsi = false
 for i = 1, #f, 2 do
   if f[i] == 'imsi' then imsi = f[i + 1] end
 end
-if imsi and redis.call('GET', ARGV[1] .. imsi) == ARGV[2] then redis.call('DEL', ARGV[1] .. imsi) end
+if imsi and redis.call('GET', ARGV[1] .. imsi) == ARGV[2] then
+  redis.call('DEL', ARGV[1] .. imsi)
+  redis.call('ZREM', KEYS[2], imsi)
+end
 return f
 `)
 
 // Take は文脈を取り出して消す。なければ ErrNotFound、読めなければ ErrUnreadable（どちらの場合も文脈は残らない）。
 func (s *Store) Take(ctx context.Context, id string) (Context, error) {
-	res, err := takeScript.Run(ctx, s.rdb, []string{Key(id)}, IMSIKeyPrefix, id).StringSlice()
+	res, err := takeScript.Run(ctx, s.rdb, []string{Key(id), IndexKey}, IMSIKeyPrefix, id).StringSlice()
 	if err != nil {
 		return Context{}, fmt.Errorf("take reauth context: %w", err)
 	}
@@ -206,21 +218,33 @@ func (s *Store) Take(ctx context.Context, id string) (Context, error) {
 	return c, nil
 }
 
-// dropScript は IMSI の文脈を消す。消したら 1、なければ 0。KEYS[1] IMSI のキー。ARGV[1] KeyPrefix。
+// dropScript は IMSI の文脈を消す。消したら 1、なければ 0。KEYS[1] IMSI のキー、KEYS[2] 索引。ARGV[1] KeyPrefix、ARGV[2] IMSI。
 var dropScript = redis.NewScript(`
 local rid = redis.call('GET', KEYS[1])
 if not rid then return 0 end
 redis.call('DEL', KEYS[1], ARGV[1] .. rid)
+redis.call('ZREM', KEYS[2], ARGV[2])
 return 1
 `)
 
 // DeleteByIMSI はその IMSI の文脈を消す。消したかどうかを返す。
 func (s *Store) DeleteByIMSI(ctx context.Context, imsi string) (bool, error) {
-	n, err := dropScript.Run(ctx, s.rdb, []string{IMSIKey(imsi)}, KeyPrefix).Int()
+	n, err := dropScript.Run(ctx, s.rdb, []string{IMSIKey(imsi), IndexKey}, KeyPrefix, imsi).Int()
 	if err != nil {
 		return false, fmt.Errorf("delete reauth context: %w", err)
 	}
 	return n == 1, nil
+}
+
+// Count は文脈のある IMSI の数を返す（期限が切れた IMSI を索引から外してから数える）。
+func (s *Store) Count(ctx context.Context, now time.Time) (int64, error) {
+	pipe := s.rdb.TxPipeline()
+	pipe.ZRemRangeByScore(ctx, IndexKey, "-inf", strconv.FormatInt(now.Unix(), 10))
+	card := pipe.ZCard(ctx, IndexKey)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, fmt.Errorf("count reauth contexts: %w", err)
+	}
+	return card.Val(), nil
 }
 
 // aad は、包んだ鍵に結び付けるデータ（別の再認証 ID や IMSI の文脈に写しても開けない）。

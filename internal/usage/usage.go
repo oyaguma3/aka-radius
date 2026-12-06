@@ -136,10 +136,12 @@ func (s *Store) addCount(ctx context.Context, now time.Time, tenantID int64, ims
 
 // Record はある日の、あるテナントの、ある IMSI の集計。
 type Record struct {
-	Day       string
-	TenantID  int64
-	IMSI      string
-	AuthOK    int64
+	Day      string
+	TenantID int64
+	IMSI     string
+	AuthOK   int64
+	// ReauthOK は高速再認証の成功の回数
+	ReauthOK  int64
 	Sessions  int64
 	Seconds   int64
 	InOctets  int64
@@ -179,7 +181,7 @@ func (s *Store) List(ctx context.Context, day, cursor string, limit int) (record
 		f := cmds[i].Val()
 		records = append(records, Record{
 			Day: day, TenantID: tid, IMSI: imsi,
-			AuthOK: num(f[FieldAuthOK]), Sessions: num(f[FieldSessions]), Seconds: num(f[FieldSeconds]),
+			AuthOK: num(f[FieldAuthOK]), ReauthOK: num(f[FieldReauthOK]), Sessions: num(f[FieldSessions]), Seconds: num(f[FieldSeconds]),
 			InOctets: num(f[FieldInOctets]), OutOctets: num(f[FieldOutOctets]),
 		})
 	}

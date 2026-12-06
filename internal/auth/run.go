@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -189,37 +188,9 @@ func needsKeys(cfg *config.Config) bool {
 }
 
 // loadPseudonymKeys は仮名の鍵のファイルを読み、keys に入れる（起動のときと SIGHUP のとき）。
-// 読めなければ前の鍵のまま続ける（起動のときは鍵なし）。false を返すのは、次の ID を渡す設定なのに使える鍵がないときと、
-// ファイルはあるのに読めないとき（起動のときは、呼び出し側が起動をやめる）。鍵の値はログに出さない。
+// 次の ID を渡す設定なのに使える鍵がないときと、ファイルはあるのに読めないときに false を返す（起動のときは起動をやめる）。
 func loadPseudonymKeys(cfg *config.Config, keys *pseudonym.Holder, eventID string) bool {
-	ring, err := pseudonym.LoadFile(cfg.PseudonymKeysFile)
-	switch {
-	case err == nil:
-		keys.Store(ring)
-		slog.Info("仮名の鍵を読み込んだ",
-			"event_id", eventID,
-			"pseudonym_keys_file", cfg.PseudonymKeysFile,
-			"count", ring.Count(),
-			"issuing_indicator", ring.Issuing(),
-		)
-		return true
-	case errors.Is(err, fs.ErrNotExist) && !needsKeys(cfg):
-		// 次の ID を渡さない設定で鍵のファイルがない: 仮名を読まずに動く（仮名を受けたら永続 ID を求める）
-		slog.Info("仮名の鍵のファイルがない（仮名を読まない）",
-			"event_id", "PSEUDONYM_KEYS_NONE",
-			"pseudonym_keys_file", cfg.PseudonymKeysFile,
-			"keeps_previous", keys.Current() != nil,
-		)
-		return true
-	default:
-		slog.Error("仮名の鍵の読み込み失敗（前の鍵のまま続ける）",
-			"event_id", "PSEUDONYM_KEYS_LOAD_ERR",
-			"pseudonym_keys_file", cfg.PseudonymKeysFile,
-			"identity_issue", string(cfg.IdentityIssue),
-			"error", err,
-		)
-		return false
-	}
+	return pseudonym.LoadInto(keys, cfg.PseudonymKeysFile, needsKeys(cfg), eventID)
 }
 
 // sourceLookup は加入者の取得先の ID を引く（source.SubscriberLookup の実装）。

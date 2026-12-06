@@ -95,6 +95,10 @@ services:
       # 利用の集計のテナントに使う刻印の Vendor-Specific（auth と同じ値にする。MVP の設計概要 §10.2）
       RADIUS_STAMP_VENDOR_ID: ${RADIUS_STAMP_VENDOR_ID:-32473}
       RADIUS_STAMP_VENDOR_TYPE: ${RADIUS_STAMP_VENDOR_TYPE:-1}
+      # 仮名の鍵のファイル（auth と同じ。User-Name が仮名の Accounting の IMSI を決める。SIGHUP で読み直す）
+      RADIUS_PSEUDONYM_KEYS_FILE: /etc/aka-radius/pseudonym/keys
+    volumes:
+      - ./pseudonym:/etc/aka-radius/pseudonym:ro
     depends_on:
       valkey:
         condition: service_healthy

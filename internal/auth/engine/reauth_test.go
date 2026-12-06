@@ -22,7 +22,7 @@ type fakeReauthStore struct {
 	putErr error
 }
 
-func (f *fakeReauthStore) Put(_ context.Context, c reauth.Context, ttl time.Duration) error {
+func (f *fakeReauthStore) Put(_ context.Context, c reauth.Context, ttl time.Duration, _ time.Time) error {
 	if f.putErr != nil {
 		return f.putErr
 	}
