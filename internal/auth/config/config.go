@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/oyaguma3/aka-radius/internal/envconf"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
@@ -39,7 +40,33 @@ type Config struct {
 
 	// Guard は要求の期限と同時に処理する上限（RADIUS_REQUEST_TIMEOUT、RADIUS_MAX_INFLIGHT）
 	Guard radiussrv.GuardConfig
+
+	// IdentityIssue は、フル認証の Challenge で端末に渡す次の ID（RADIUS_IDENTITY_ISSUE。none・pseudonym・reauth・both、既定 none）
+	IdentityIssue IdentityIssue
+	// PseudonymKeysFile は仮名の鍵のファイル（RADIUS_PSEUDONYM_KEYS_FILE、既定 /etc/aka-radius/pseudonym/keys）。
+	// なければ仮名を読まない（発行する設定でなければ起動する）
+	PseudonymKeysFile string
+	// PseudonymMaxAge は仮名の期限（RADIUS_PSEUDONYM_MAX_AGE、既定 0 = 期限なし。鍵で戻せる仮名は発行からの時間によらず受ける）
+	PseudonymMaxAge time.Duration
+	// ReauthMaxCount は、1 回のフル認証の後に続けて行える高速再認証の回数（RADIUS_REAUTH_MAX_COUNT、既定 32）
+	ReauthMaxCount int
+	// ReauthMaxAge は、フル認証から高速再認証を受ける期限（RADIUS_REAUTH_MAX_AGE、既定 24h）
+	ReauthMaxAge time.Duration
 }
+
+// IdentityIssue は、端末に渡す次の ID の種類。
+type IdentityIssue string
+
+const (
+	IssueNone      IdentityIssue = "none"
+	IssuePseudonym IdentityIssue = "pseudonym"
+	IssueReauth    IdentityIssue = "reauth"
+	IssueBoth      IdentityIssue = "both"
+)
+
+// Pseudonym は仮名を渡すか、Reauth は再認証 ID を渡すかを返す。
+func (i IdentityIssue) Pseudonym() bool { return i == IssuePseudonym || i == IssueBoth }
+func (i IdentityIssue) Reauth() bool    { return i == IssueReauth || i == IssueBoth }
 
 // Load は環境変数から設定を読み込む
 func Load() (*Config, error) {
@@ -53,11 +80,28 @@ func Load() (*Config, error) {
 		ListenAddr:     envconf.String("RADIUS_AUTH_LISTEN_ADDR", ":1812"),
 		NetworkName:    envconf.String("RADIUS_EAP_AKA_PRIME_NETWORK_NAME", "WLAN"),
 		SourcesFile:    envconf.String("RADIUS_SOURCES_FILE", "/etc/aka-radius/sources/sources.json"),
+
+		IdentityIssue:     IdentityIssue(envconf.String("RADIUS_IDENTITY_ISSUE", string(IssueNone))),
+		PseudonymKeysFile: envconf.String("RADIUS_PSEUDONYM_KEYS_FILE", "/etc/aka-radius/pseudonym/keys"),
+	}
+	if cfg.PseudonymMaxAge, err = envconf.Duration("RADIUS_PSEUDONYM_MAX_AGE", 0, 0, 87600*time.Hour); err != nil {
+		return nil, err
 	}
 	if cfg.StampVendorID, cfg.StampVendorType, err = envconf.StampVendor(); err != nil {
 		return nil, err
 	}
 	if cfg.Guard, err = radiussrv.LoadGuardConfig(); err != nil {
+		return nil, err
+	}
+	maxCount, err := envconf.PositiveInt("RADIUS_REAUTH_MAX_COUNT", 32)
+	if err != nil {
+		return nil, err
+	}
+	if maxCount > 65535 {
+		return nil, errors.New("RADIUS_REAUTH_MAX_COUNT: must be 65535 or less")
+	}
+	cfg.ReauthMaxCount = int(maxCount)
+	if cfg.ReauthMaxAge, err = envconf.Duration("RADIUS_REAUTH_MAX_AGE", 24*time.Hour, time.Minute, 720*time.Hour); err != nil {
 		return nil, err
 	}
 	if err := cfg.validate(); err != nil {
@@ -70,6 +114,11 @@ func Load() (*Config, error) {
 func (c *Config) validate() error {
 	if strings.TrimSpace(c.NetworkName) == "" {
 		return errors.New("RADIUS_EAP_AKA_PRIME_NETWORK_NAME must not be empty")
+	}
+	switch c.IdentityIssue {
+	case "", IssueNone, IssuePseudonym, IssueReauth, IssueBoth: // 空（Config をコードで作ったとき）は none と同じ
+	default:
+		return errors.New("RADIUS_IDENTITY_ISSUE must be none, pseudonym, reauth or both")
 	}
 	return nil
 }

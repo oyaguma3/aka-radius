@@ -10,6 +10,9 @@ var (
 	// ErrUnsupportedIdentity はサポートされていないIdentity種別の場合のエラー
 	ErrUnsupportedIdentity = errors.New("unsupported identity type")
 
+	// ErrEncryptedIdentity は、公開鍵で暗号化された永続 ID（IMSI Privacy Protection。先頭が NUL）を受けた場合のエラー（対応していない）
+	ErrEncryptedIdentity = errors.New("encrypted permanent identity is not supported")
+
 	// ErrMissingRealm はIdentityにRealmが含まれていない場合のエラー
 	ErrMissingRealm = errors.New("missing realm in identity")
 )

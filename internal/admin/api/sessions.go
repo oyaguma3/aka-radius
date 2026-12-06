@@ -124,6 +124,7 @@ type usageJSON struct {
 	TenantID  int64  `json:"tenantId"`
 	IMSI      string `json:"imsi"`
 	AuthOK    int64  `json:"authOk"`
+	ReauthOK  int64  `json:"reauthOk"`
 	Sessions  int64  `json:"sessions"`
 	Seconds   int64  `json:"seconds"`
 	InOctets  int64  `json:"inOctets"`
@@ -163,7 +164,7 @@ func (h *Handler) listUsage(w http.ResponseWriter, r *http.Request) {
 	out := usageListJSON{Items: make([]usageJSON, len(records)), NextCursor: next}
 	for i, rec := range records {
 		out.Items[i] = usageJSON{
-			Date: date, TenantID: rec.TenantID, IMSI: rec.IMSI, AuthOK: rec.AuthOK, Sessions: rec.Sessions,
+			Date: date, TenantID: rec.TenantID, IMSI: rec.IMSI, AuthOK: rec.AuthOK, ReauthOK: rec.ReauthOK, Sessions: rec.Sessions,
 			Seconds: rec.Seconds, InOctets: rec.InOctets, OutOctets: rec.OutOctets,
 		}
 	}

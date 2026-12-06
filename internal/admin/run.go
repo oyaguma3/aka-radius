@@ -1,4 +1,4 @@
-// Package admin はサブコマンド admin（管理API 2.0.0。/admin/v2）の入口（MVP の設計概要 §11）。
+// Package admin はサブコマンド admin（管理API 2.1.0。/admin/v2）の入口（MVP の設計概要 §11）。
 // 本PoC の Provisioning API（/admin/v1、Gin）を置き換える。加入者の口（段階 2-3）、/sessions・/usage（2-4）、
 // /clients・/sources（2-5）を持つ。
 package admin
@@ -23,6 +23,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/clients"
 	"github.com/oyaguma3/aka-radius/internal/health"
 	"github.com/oyaguma3/aka-radius/internal/logging"
+	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	"github.com/oyaguma3/aka-radius/internal/usage"
@@ -109,6 +110,7 @@ func Main(build string) {
 		Sessions:        sessions.NewStore(rdb),
 		Usage:           usage.NewStore(rdb),
 		Clients:         clients.NewStore(rdb),
+		Reauth:          reauth.NewStore(rdb, nil),
 		SourceStatus:    source.NewStatusStore(rdb),
 		Sources:         sources,
 		Audit:           audit.NewRecorder(rdb, cfg.Audit.MaxLen, auditFiles, log),

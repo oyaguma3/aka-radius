@@ -12,6 +12,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/acct/radius"
 	"github.com/oyaguma3/aka-radius/internal/acct/store"
 	"github.com/oyaguma3/aka-radius/internal/logging"
+	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
 	"github.com/oyaguma3/aka-radius/internal/usage"
 )
@@ -31,8 +32,33 @@ type Processor struct {
 	rec      Recorder
 	trust    StampTrust
 	maskIMSI bool
+	// pseudonyms は仮名の鍵（SetPseudonymKeys で渡す。なければ User-Name の仮名を読まない）
+	pseudonyms *pseudonym.Holder
 	// now は現在時刻を返す（試験用）。
 	now func() time.Time
+}
+
+// SetPseudonymKeys は仮名の鍵の入れ物を渡す（SIGHUP の読み直しで中身が差し替わる）。
+func (p *Processor) SetPseudonymKeys(h *pseudonym.Holder) { p.pseudonyms = h }
+
+// userNameIMSI は User-Name から IMSI を取り出す。永続 ID の形ならその IMSI、仮名なら鍵で戻した IMSI、ほかは空。
+// AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の Accounting の User-Name は仮名になる。
+// 仮名の期限は見ない（認証のときに確かめてある。長いセッションの Accounting でも IMSI を決められるようにする）。
+// 再認証 ID と NAS-Identifier などは読めないので空を返す（セッションと重複の判定のキーで決まる）。
+func (p *Processor) userNameIMSI(userName string) string {
+	if imsi := IMSIFromIdentity(userName); imsi != "" {
+		return imsi
+	}
+	keys := p.pseudonyms.Current()
+	if keys == nil {
+		return ""
+	}
+	user, _, _ := strings.Cut(userName, "@")
+	opened, err := keys.Open(user, p.now(), 0)
+	if err != nil {
+		return ""
+	}
+	return opened.IMSI
 }
 
 // New は Processor を作る。
@@ -82,7 +108,7 @@ func (p *Processor) Process(ctx context.Context, a *radius.AccountingAttributes,
 		InOctets:         a.InputTotal(),
 		OutOctets:        a.OutputTotal(),
 		StampTenant:      p.stampTenant(ctx, log, a, srcIP),
-		UserNameIMSI:     IMSIFromIdentity(a.UserName),
+		UserNameIMSI:     p.userNameIMSI(a.UserName),
 		Day:              place.Day,
 		Now:              now,
 		NasIP:            srcIP,

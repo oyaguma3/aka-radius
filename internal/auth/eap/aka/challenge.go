@@ -9,7 +9,7 @@ import (
 
 // BuildChallenge はEAP-Request/AKA-Challengeパケットを構築する
 // 属性: AT_RAND, AT_AUTN, AT_MAC
-func BuildChallenge(identifier uint8, rand, autn, kAut []byte) ([]byte, error) {
+func BuildChallenge(identifier uint8, rand, autn, kAut []byte, extra ...eapaka.Attribute) ([]byte, error) {
 	pkt := &eapaka.Packet{
 		Code:       eapaka.CodeRequest,
 		Identifier: identifier,
@@ -18,9 +18,11 @@ func BuildChallenge(identifier uint8, rand, autn, kAut []byte) ([]byte, error) {
 		Attributes: []eapaka.Attribute{
 			&eapaka.AtRand{Rand: rand},
 			&eapaka.AtAutn{Autn: autn},
-			&eapaka.AtMac{MAC: make([]byte, 16)},
 		},
 	}
+	// extra（AT_IV・AT_ENCR_DATA など）は AT_MAC の前に置く
+	pkt.Attributes = append(pkt.Attributes, extra...)
+	pkt.Attributes = append(pkt.Attributes, &eapaka.AtMac{MAC: make([]byte, 16)})
 
 	// MAC計算・設定
 	if err := pkt.CalculateAndSetMac(kAut); err != nil {

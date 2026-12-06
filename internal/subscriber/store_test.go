@@ -2,11 +2,13 @@ package subscriber
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -255,5 +257,67 @@ func TestMatch(t *testing.T) {
 	}
 	if SSIDOf("aa-bb-cc-dd-ee-ff:My:SSID") != "My:SSID" || SSIDOf("nocolon") != "nocolon" {
 		t.Error("SSIDOf")
+	}
+}
+
+// 状態・ルール・取得先の変更と削除で、その IMSI の高速再認証の文脈が消える。変えなかった操作では残る。
+func TestChangesDropReauthContext(t *testing.T) {
+	const imsi, other = "440100000000001", "440100000000002"
+	put := func(mr *miniredis.Miniredis, imsi, id string) {
+		_ = mr.Set(reauth.IMSIKey(imsi), id)
+		mr.HSet(reauth.Key(id), "imsi", imsi)
+	}
+	has := func(mr *miniredis.Miniredis, imsi, id string) bool {
+		return mr.Exists(reauth.IMSIKey(imsi)) && mr.Exists(reauth.Key(id))
+	}
+	source := "radius2"
+	rules := []Rule{{TenantID: 7, NasID: "*", SSIDs: []string{"*"}}}
+	tests := []struct {
+		name  string
+		setup func(*Store)
+		op    func(*Store) error
+		drops bool
+	}{
+		{"状態を inactive に", nil, func(s *Store) error { _, _, err := s.SetState(t.Context(), imsi, StateInactive); return err }, true},
+		{"状態を terminated に", nil, func(s *Store) error { _, _, err := s.SetState(t.Context(), imsi, StateTerminated); return err }, true},
+		{"同じ状態（変えない）", nil, func(s *Store) error { _, _, err := s.SetState(t.Context(), imsi, StateActive); return err }, false},
+		{"ルールを変える", nil, func(s *Store) error { return s.Update(t.Context(), imsi, Patch{Rules: &rules}) }, true},
+		{"取得先を変える", nil, func(s *Store) error { return s.Update(t.Context(), imsi, Patch{SourceID: &source}) }, true},
+		{"削除", func(s *Store) { _, _, _ = s.SetState(t.Context(), imsi, StateInactive) }, func(s *Store) error { return s.Delete(t.Context(), imsi) }, true},
+		{"terminated から戻す", func(s *Store) { _, _, _ = s.SetState(t.Context(), imsi, StateTerminated) },
+			func(s *Store) error { _, err := s.Reinstate(t.Context(), imsi); return err }, true},
+		{"active のままの削除（断られる）", nil, func(s *Store) error {
+			if err := s.Delete(t.Context(), imsi); !errors.Is(err, ErrActive) {
+				return fmt.Errorf("err = %v, want ErrActive", err)
+			}
+			return nil
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, mr := newTestStore(t)
+			for _, i := range []string{imsi, other} {
+				if err := s.Create(t.Context(), testSub(i, "vecgen")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+			put(mr, imsi, "4mine")
+			put(mr, other, "4other")
+			if err := tt.op(s); err != nil {
+				t.Fatal(err)
+			}
+			if got := !has(mr, imsi, "4mine"); got != tt.drops {
+				t.Errorf("dropped = %v, want %v", got, tt.drops)
+			}
+			if tt.drops && (mr.Exists(reauth.IMSIKey(imsi)) || mr.Exists(reauth.Key("4mine"))) {
+				t.Error("a part of the context was left")
+			}
+			if !has(mr, other, "4other") {
+				t.Error("the context of another IMSI was dropped")
+			}
+		})
 	}
 }

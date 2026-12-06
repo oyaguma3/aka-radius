@@ -126,7 +126,7 @@ jobs:
       - name: 管理API とコマンド
         run: |
           A="curl -sS --fail-with-body --cacert certs/admin/server.pem --cert $RUNNER_TEMP/prov.pem --key $RUNNER_TEMP/prov.key -H X-Operator-Id:ci"
-          $A https://localhost:9444/admin/v2/status | jq -e '.version == "2.0.0" and .adminClients == ["provisioner"] and (.sources | length == 1)'
+          $A https://localhost:9444/admin/v2/status | jq -e '.version == "2.1.0" and .reauthContextCount == 0 and .adminClients == ["provisioner"] and (.sources | length == 1)'
           docker compose exec -T admin aka-radius client add -ip 10.10.0.11 -name edge-01 -trust-stamp true -generate
           $A https://localhost:9444/admin/v2/clients | jq -e '.items == [.items[0]] and .items[0].ip == "10.10.0.11" and .items[0].trustStamp'
           $A https://localhost:9444/admin/v2/sources | jq -e '.items[0].id == "vecgen" and (.items[0].clientCertificate.fingerprint | length == 64)'

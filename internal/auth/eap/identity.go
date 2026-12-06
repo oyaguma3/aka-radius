@@ -27,12 +27,19 @@ type ParsedIdentity struct {
 	Raw     string       // 元のIdentity文字列
 	Realm   string       // @以降の部分
 	EAPType uint8        // eapaka.TypeAKA(23) or eapaka.TypeAKAPrime(50)
+	// StaleIMSI は、期限を過ぎた仮名から戻した IMSI（ログに残すだけ。判定と認証には使わない）
+	StaleIMSI string
 }
 
 // ParseIdentity はIdentity文字列を解析してParsedIdentityを返す
 func ParseIdentity(identity string) (*ParsedIdentity, error) {
 	if identity == "" {
 		return nil, ErrInvalidIdentity
+	}
+
+	// 公開鍵で暗号化された永続 ID は先頭が NUL（対応していない。後で足せるように見分けるだけ）
+	if identity[0] == 0 {
+		return nil, ErrEncryptedIdentity
 	}
 
 	// @でRealmを分離
@@ -84,17 +91,31 @@ func ParseIdentity(identity string) (*ParsedIdentity, error) {
 	return parsed, nil
 }
 
-// RequiresFullAuth は仮名IDまたは再認証IDの場合にtrueを返す
-// フル認証への誘導が必要かどうかの判定に使用する
-func (p *ParsedIdentity) RequiresFullAuth() bool {
-	switch p.Type {
-	case IdentityTypePseudonymAKA,
-		IdentityTypeReauthAKA,
-		IdentityTypePseudonymAKAPrime,
-		IdentityTypeReauthAKAPrime:
-		return true
+// IsPseudonym は仮名（'2' or '7'）かどうかを判定する
+func (p *ParsedIdentity) IsPseudonym() bool {
+	return p.Type == IdentityTypePseudonymAKA || p.Type == IdentityTypePseudonymAKAPrime
+}
+
+// IsReauth は再認証 ID（'4' or '8'）かどうかを判定する
+func (p *ParsedIdentity) IsReauth() bool {
+	return p.Type == IdentityTypeReauthAKA || p.Type == IdentityTypeReauthAKAPrime
+}
+
+// User は @ より前の部分を返す
+func (p *ParsedIdentity) User() string {
+	user, _, _ := strings.Cut(p.Raw, "@")
+	return user
+}
+
+// Kind はログに出す種別の名前を返す
+func (p *ParsedIdentity) Kind() string {
+	switch {
+	case p.IsPermanent():
+		return "permanent"
+	case p.IsPseudonym():
+		return "pseudonym"
 	default:
-		return false
+		return "reauth"
 	}
 }
 

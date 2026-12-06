@@ -50,7 +50,7 @@ func startAcct(t *testing.T) *itEnv {
 		ListenAddr: pc.LocalAddr().String(), StampVendorID: 32473, StampVendorType: 1,
 		Guard: radiussrv.GuardConfig{RequestTimeout: 4 * time.Second, MaxInFlight: 16},
 	}
-	srv := newServer(cfg, rdb)
+	srv := newServer(cfg, rdb, nil)
 	go func() { _ = srv.Serve(pc) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

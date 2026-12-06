@@ -29,11 +29,13 @@ var servers = map[string]func(build string){
 
 // commands は運用のコマンドと、その入口（args はコマンドの名前より後の引数）。
 var commands = map[string]func(ctx context.Context, args []string) error{
-	"client":      clientCommand,
-	"sources":     sourcesCommand,
-	"admin-cert":  adminCertCommand,
-	"fingerprint": fingerprintCommand,
-	"healthcheck": healthcheckCommand,
+	"client":        clientCommand,
+	"sources":       sourcesCommand,
+	"pseudonym-key": pseudonymKeyCommand,
+	"reauth":        reauthCommand,
+	"admin-cert":    adminCertCommand,
+	"fingerprint":   fingerprintCommand,
+	"healthcheck":   healthcheckCommand,
 }
 
 const usage = `使い方: aka-radius <サブコマンド> [引数]
@@ -46,6 +48,8 @@ const usage = `使い方: aka-radius <サブコマンド> [引数]
 コマンド（動いているコンテナの中で使う。例 docker compose exec admin aka-radius client list）:
   client add|list|update|remove   RADIUS クライアント（エッジ）の登録・一覧・変更・削除
   sources check                   取得先の登録簿の検査と、各取得先への接続の確かめ（auth のコンテナで）
+  pseudonym-key gen|check         仮名の鍵のファイルに足す 1 行の作成と、鍵のファイルの検査（auth のコンテナで）
+  reauth clear                    加入者の高速再認証の文脈を消す（次の認証はフル認証になる）
   admin-cert [create]             管理API のサーバー証明書の表示と、自己署名の証明書の作成
   fingerprint                     標準入力の証明書（PEM）の SHA-256 フィンガープリント
   healthcheck                     このコンテナのサーバーの healthcheck（compose の healthcheck が使う）
