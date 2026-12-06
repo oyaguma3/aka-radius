@@ -22,6 +22,9 @@ type Config struct {
 	// StampVendorID・StampVendorType はテナントの刻印の Vendor-Id と Vendor-Type（auth と同じ環境変数）
 	StampVendorID   uint32
 	StampVendorType byte
+	// PseudonymKeysFile は仮名の鍵のファイル（RADIUS_PSEUDONYM_KEYS_FILE、既定 /etc/aka-radius/pseudonym/keys。auth と同じファイル）。
+	// User-Name が仮名の Accounting の IMSI を決めるのに使う。なければ仮名を読まない
+	PseudonymKeysFile string
 }
 
 // Load は環境変数から設定を読み込む
@@ -39,11 +42,13 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	return &Config{
-		Common:          common,
-		FallbackSecret:  envconf.String("RADIUS_FALLBACK_SECRET", ""),
-		ListenAddr:      envconf.String("RADIUS_ACCT_LISTEN_ADDR", ":1813"),
-		Guard:           guard,
-		StampVendorID:   vendorID,
-		StampVendorType: vendorType,
+		Common:         common,
+		FallbackSecret: envconf.String("RADIUS_FALLBACK_SECRET", ""),
+		ListenAddr:     envconf.String("RADIUS_ACCT_LISTEN_ADDR", ":1813"),
+
+		PseudonymKeysFile: envconf.String("RADIUS_PSEUDONYM_KEYS_FILE", "/etc/aka-radius/pseudonym/keys"),
+		Guard:             guard,
+		StampVendorID:     vendorID,
+		StampVendorType:   vendorType,
 	}, nil
 }

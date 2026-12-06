@@ -11,6 +11,7 @@ import (
 
 	"github.com/oyaguma3/aka-radius/internal/acct/radius"
 	"github.com/oyaguma3/aka-radius/internal/acct/store"
+	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/usage"
 )
 
@@ -204,5 +205,53 @@ func TestIMSIFromIdentity(t *testing.T) {
 		if got := IMSIFromIdentity(in); got != want {
 			t.Errorf("IMSIFromIdentity(%q) = %q", in, got)
 		}
+	}
+}
+
+// User-Name が仮名の Accounting は、鍵で IMSI に戻して User-Name の IMSI にする。読めないものは空のまま。
+func TestProcess_PseudonymUserName(t *testing.T) {
+	const imsi = "440109999200001"
+	ring, err := pseudonym.Parse(strings.NewReader("1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := pseudonym.Parse(strings.NewReader("1=ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+	// 発行から長い時間がたった仮名でも戻す（Accounting では期限を見ない）
+	old, _ := ring.Issue(pseudonym.PrefixAKA, imsi, testNow.Add(-90*24*time.Hour))
+	prime, _ := ring.Issue(pseudonym.PrefixAKAPrime, imsi, testNow)
+	foreign, _ := other.Issue(pseudonym.PrefixAKA, imsi, testNow)
+	keys := &pseudonym.Holder{}
+	keys.Store(ring)
+
+	tests := []struct {
+		name     string
+		userName string
+		keys     *pseudonym.Holder
+		want     string
+	}{
+		{"仮名（EAP-AKA）", old + "@wlan.example", keys, imsi},
+		{"仮名（EAP-AKA'）", prime + "@wlan.example", keys, imsi},
+		{"realm のない仮名", old, keys, imsi},
+		{"永続 ID", "0440100123456789@wlan.example", keys, "440100123456789"},
+		{"ほかの鍵の仮名", foreign + "@wlan.example", keys, ""},
+		{"再認証 ID", "4" + old[1:] + "@wlan.example", keys, ""},
+		{"NAS-Identifier と同じ値（エッジが補った User-Name）", "tenant-ap-01", keys, ""},
+		{"鍵がない", old + "@wlan.example", nil, ""},
+		{"鍵を読み込んでいない", old + "@wlan.example", &pseudonym.Holder{}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &fakeRecorder{res: store.Result{IMSI: tt.want, TenantID: 42, TenantSource: "stamp", SessionFound: true}}
+			p := newProc(rec, fakeTrust{trusted: true})
+			p.SetPseudonymKeys(tt.keys)
+			a := attrs(radius.AcctStatusTypeInterim)
+			a.UserName = tt.userName
+			if err := p.Process(t.Context(), a, "192.0.2.1", "t1"); err != nil {
+				t.Fatal(err)
+			}
+			if got := rec.got[0].UserNameIMSI; got != tt.want {
+				t.Errorf("UserNameIMSI = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

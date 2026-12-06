@@ -65,7 +65,10 @@ func (f *fakeCtxStore) Create(_ context.Context, id string, c *session.EAPContex
 	f.m[id] = map[string]any{
 		"imsi": c.IMSI, "stage": c.Stage, "eap_type": c.EAPType, "identity": c.Identity, "source_id": c.SourceID,
 		"tenant_id": c.TenantID, "rule_index": c.RuleIndex, "vlan_id": c.VlanID, "session_timeout": c.SessionTimeout,
-		"permanent_id_requested": c.PermanentIDRequested,
+		"permanent_id_requested": c.PermanentIDRequested, "fullauth_id_requested": c.FullAuthIDRequested,
+		"asked_identity": c.AskedIdentity, "asked_imsi": c.AskedIMSI,
+		"k_aut": c.Kaut, "k_encr": c.KEncr, "reauth_key": c.ReauthKey, "next_reauth_id": c.NextReauthID,
+		"counter": c.Counter, "nonce_s": c.NonceS, "reauth_count": c.ReauthCount, "full_auth_at": c.FullAuthAt,
 	}
 	return nil
 }
@@ -92,6 +95,17 @@ func (f *fakeCtxStore) Get(_ context.Context, id string) (*session.EAPContext, e
 	c.XRES, _ = m["xres"].(string)
 	c.Kaut, _ = m["k_aut"].(string)
 	c.MSK, _ = m["msk"].(string)
+	c.PermanentIDRequested, _ = m["permanent_id_requested"].(bool)
+	c.FullAuthIDRequested, _ = m["fullauth_id_requested"].(bool)
+	c.AskedIdentity, _ = m["asked_identity"].(string)
+	c.AskedIMSI, _ = m["asked_imsi"].(string)
+	c.KEncr, _ = m["k_encr"].(string)
+	c.ReauthKey, _ = m["reauth_key"].(string)
+	c.NextReauthID, _ = m["next_reauth_id"].(string)
+	c.Counter, _ = m["counter"].(int)
+	c.NonceS, _ = m["nonce_s"].(string)
+	c.ReauthCount, _ = m["reauth_count"].(int)
+	c.FullAuthAt, _ = m["full_auth_at"].(int64)
 	return c, nil
 }
 
@@ -145,8 +159,17 @@ func (f *fakeSessStore) Create(_ context.Context, s sessions.Session, _ time.Tim
 
 // fakeUsage は利用の集計。
 type fakeUsage struct {
-	authOK map[string]int
-	err    error
+	authOK   map[string]int
+	reauthOK map[string]int
+	err      error
+}
+
+func (f *fakeUsage) AddReauthOK(_ context.Context, _ time.Time, tenantID int64, imsi string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.reauthOK[fmt.Sprintf("%d:%s", tenantID, imsi)]++
+	return nil
 }
 
 func (f *fakeUsage) AddAuthOK(_ context.Context, _ time.Time, tenantID int64, imsi string) error {
@@ -213,7 +236,7 @@ func newEnv(t *testing.T) *testEnv {
 	env := &testEnv{
 		ctx:   &fakeCtxStore{m: map[string]map[string]any{}},
 		sess:  &fakeSessStore{sessions: map[string]sessions.Session{}},
-		usage: &fakeUsage{authOK: map[string]int{}},
+		usage: &fakeUsage{authOK: map[string]int{}, reauthOK: map[string]int{}},
 		subs: &fakeSubs{m: map[string]subscriber.Subscriber{testIMSI: {
 			IMSI: testIMSI, State: subscriber.StateActive, SourceID: testSourceID,
 			Rules: []subscriber.Rule{
@@ -727,12 +750,17 @@ func TestEngine_ContextStoreErrors(t *testing.T) {
 		wantReject(t, env.eng.Process(context.Background(), env.request("", identityMsg(1, "2p"+testRealm), "")))
 		wantLog(t, logs, "EAP_CTX_CREATE_ERR")
 	})
-	t.Run("仮名の会話を更新できない", func(t *testing.T) {
+	t.Run("2 回目の ID の要求で会話を更新できない", func(t *testing.T) {
 		logs := captureLogs(t)
 		env := newEnv(t)
+		res := env.eng.Process(context.Background(), env.request("", identityMsg(1, "4r"+testRealm), ""))
+		if res.Action != eap.ActionChallenge {
+			t.Fatalf("result = %+v, want AKA-Identity request", res)
+		}
 		env.ctx.updateErr = errors.New("valkey down")
-		wantReject(t, env.eng.Process(context.Background(), env.request("", identityMsg(1, "2p"+testRealm), "")))
-		wantLog(t, logs, "EAP_CTX_UPDATE_ERR")
+		wantReject(t, env.eng.Process(context.Background(), env.request("",
+			akaMsg(2, eapaka.TypeAKA, eapaka.SubtypeIdentity, &eapaka.AtIdentity{Identity: "2p" + testRealm}), testTraceID)))
+		wantLog(t, logs, "EAP_CTX_CREATE_ERR")
 	})
 }
 
@@ -773,4 +801,52 @@ func TestEngine_VectorErrorLogs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// EAP-Success と EAP-Failure の Identifier は、直前の EAP-Response の Identifier と同じにする（RFC 3748 §4.2）。
+func TestEngine_SuccessFailureIdentifier(t *testing.T) {
+	t.Run("Success", func(t *testing.T) {
+		env := newEnv(t)
+		identity := "0" + testIMSI + testRealm
+		res := env.eng.Process(t.Context(), env.request(identity, identityMsg(41, identity), ""))
+		if res.Action != eap.ActionChallenge || eap.GetEAPIdentifier(res.EAPMessage) != 42 {
+			t.Fatalf("challenge = %+v, want Identifier 42", res)
+		}
+		c, _ := env.ctx.Get(t.Context(), testTraceID)
+		kAut, _ := hex.DecodeString(c.Kaut)
+		res = env.eng.Process(t.Context(), env.request(identity, challengeResp(t, 42, eapaka.TypeAKA, kAut, testXRES), testTraceID))
+		if res.Action != eap.ActionAccept || eapCode(res) != 3 {
+			t.Fatalf("result = %+v, want Accept", res)
+		}
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 42 {
+			t.Errorf("EAP-Success Identifier = %d, want 42", got)
+		}
+	})
+	t.Run("Failure（最初の要求）", func(t *testing.T) {
+		env := newEnv(t)
+		identity := "0440100000000000" + testRealm // 登録のない IMSI
+		res := env.eng.Process(t.Context(), env.request(identity, identityMsg(7, identity), ""))
+		wantReject(t, res)
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 7 {
+			t.Errorf("EAP-Failure Identifier = %d, want 7", got)
+		}
+	})
+	t.Run("Failure（会話の状態がない）", func(t *testing.T) {
+		env := newEnv(t)
+		res := env.eng.Process(t.Context(), env.request("", akaMsg(9, eapaka.TypeAKA, eapaka.SubtypeChallenge), "no-such-trace"))
+		wantReject(t, res)
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 9 {
+			t.Errorf("EAP-Failure Identifier = %d, want 9", got)
+		}
+	})
+	t.Run("Failure（Challenge の応答の誤り）", func(t *testing.T) {
+		env := newEnv(t)
+		identity := "0" + testIMSI + testRealm
+		env.startChallenge(t, identity)
+		res := env.eng.Process(t.Context(), env.request(identity, challengeResp(t, 2, eapaka.TypeAKA, make([]byte, 16), testXRES), testTraceID))
+		wantReject(t, res)
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 2 {
+			t.Errorf("EAP-Failure Identifier = %d, want 2", got)
+		}
+	})
 }

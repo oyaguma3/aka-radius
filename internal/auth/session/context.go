@@ -21,6 +21,12 @@ type EAPContext struct {
 	SourceID             string `redis:"source_id"` // ベクターを取った取得先（再同期で同じ取得先に要求する）
 	ResyncCount          int    `redis:"resync_count"`
 	PermanentIDRequested bool   `redis:"permanent_id_requested"`
+	// FullAuthIDRequested は、AT_FULLAUTH_ID_REQ で仮名か永続 ID を求めたか（再認証 ID を受けたとき）
+	FullAuthIDRequested bool `redis:"fullauth_id_requested"`
+	// AskedIdentity・AskedIMSI は、AKA-Identity で ID を求める前に端末が出していた Identity と、
+	// それが期限を過ぎた仮名だったときに戻せた IMSI。端末が求めに応じなかったときのログに出すだけで、判定には使わない
+	AskedIdentity string `redis:"asked_identity"`
+	AskedIMSI     string `redis:"asked_imsi"`
 	// Identity は鍵の導出に使う端末の Identity（最後の AT_IDENTITY か EAP-Response/Identity。RFC 4187 §7）
 	Identity string `redis:"identity"`
 	// TenantID・RuleIndex は、ベクターを取る前の判定で使った刻印のテナントと、採ったルールの番号（MVP の設計概要 §6.1）
@@ -29,6 +35,19 @@ type EAPContext struct {
 	// VlanID・SessionTimeout は採ったルールの値（Access-Accept に付ける。0 なら付けない）
 	VlanID         int `redis:"vlan_id"`
 	SessionTimeout int `redis:"session_timeout"`
+
+	// 高速再認証（MVP の設計概要 §8.6）。
+	// KEncr・ReauthKey はフル認証で導出した鍵（ReauthKey は EAP-AKA の MK、EAP-AKA' の K_re）。
+	// NextReauthID は端末に渡した次の再認証 ID の @ より前（成功したら、この ID で文脈を置く。渡していなければ空）
+	KEncr        string `redis:"k_encr"`
+	ReauthKey    string `redis:"reauth_key"`
+	NextReauthID string `redis:"next_reauth_id"`
+	// Counter・NonceS は、進行中の高速再認証で送った AT_COUNTER と AT_NONCE_S。
+	// ReauthCount はフル認証の後に済んだ再認証の回数、FullAuthAt はフル認証の時刻（Unix 秒）
+	Counter     int    `redis:"counter"`
+	NonceS      string `redis:"nonce_s"`
+	ReauthCount int    `redis:"reauth_count"`
+	FullAuthAt  int64  `redis:"full_auth_at"`
 }
 
 // contextStore はContextStoreの実装。

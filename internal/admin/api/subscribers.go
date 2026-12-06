@@ -477,6 +477,34 @@ func (h *Handler) setSubscriberState(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// clearSubscriberReauth は加入者の高速再認証の文脈を消す（次の認証はフル認証になる）。
+// 状態・ルール・取得先の変更と削除では aka-radius が自分で消すので、ふだんは要らない。
+// 端末の紛失の疑いなどで、状態を変えずに次の認証をフル認証にしたいときに使う。文脈がなくても 204 を返す。
+func (h *Handler) clearSubscriberReauth(w http.ResponseWriter, r *http.Request) {
+	imsi := r.PathValue("imsi")
+	if !imsiPattern.MatchString(imsi) {
+		notFoundSubscriber().write(w)
+		return
+	}
+	if _, err := h.Subs.Get(r.Context(), imsi); errors.Is(err, subscriber.ErrNotFound) {
+		notFoundSubscriber().write(w)
+		return
+	} else if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	cleared := false
+	if h.Reauth != nil {
+		var err error
+		if cleared, err = h.Reauth.DeleteByIMSI(r.Context(), imsi); err != nil {
+			h.internalError(w, r, err)
+			return
+		}
+	}
+	h.audit(r, "subscriber.reauth.clear", imsi, map[string]any{"cleared": cleared})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // reinstateSubscriber は terminated の加入者を inactive に戻す。理由は必須。
 // システム管理者だけに許すことは aka-ossbss が守る。
 func (h *Handler) reinstateSubscriber(w http.ResponseWriter, r *http.Request) {

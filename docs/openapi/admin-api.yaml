@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: aka-radius 管理API
-  version: 2.0.0
+  version: 2.1.0
   description: |
     加入者（状態・認証ベクターの取得先・認可ポリシーのルール）を操作し、ノードの状態と監査ログを読み出す API。
     MVP セットでは、管理クライアントは aka-provisioner だけ（設計概要 §11）。
@@ -27,6 +27,12 @@ info:
     - `/status` に、RADIUS クライアントの数（`clientCount`）、取得先ごとの遮断器の状態（`circuitBreaker`）、
       管理クライアントのピンを読んだ時刻（`adminClientsLoadedAt`）を足した。
     - 監査ログを日ごとのファイルにも書くようにし、コマンドの操作（管理クライアント `cli`）も残すようにした。
+
+    2.1.0（仮名と高速再認証。項目と口を足しただけで、2.0.0 の呼び出し側はそのまま動く）:
+    - 加入者の高速再認証の文脈を消す `DELETE /subscribers/{imsi}/reauth` を足した。
+      状態・ルール・取得先の変更と削除では、aka-radius が自分で文脈を消す（この口を呼ばなくてよい）。
+    - `/usage` に、高速再認証の成功の回数（`reauthOk`）を足した。`authOk` はフル認証の成功だけを数える。
+    - `/status` に、高速再認証の文脈のある加入者の数（`reauthContextCount`）を足した。
 
     認証:
     - mTLS 必須。管理クライアントのピンのファイル（`RADIUS_ADMIN_CLIENTS_FILE`）に書いた証明書（SHA-256 のフィンガープリント）だけを
@@ -331,6 +337,27 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /subscribers/{imsi}/reauth:
+    parameters:
+      - $ref: '#/components/parameters/Imsi'
+      - $ref: '#/components/parameters/OperatorId'
+      - $ref: '#/components/parameters/TraceId'
+    delete:
+      tags: [subscribers]
+      summary: 加入者の高速再認証の文脈を消す
+      operationId: clearSubscriberReauth
+      description: |
+        次の認証をフル認証にする（端末が持つ再認証 ID は使えなくなる）。仮名は消えない（対応表を持たないため）。
+        文脈がなくても 204 を返す。監査ログ（`subscriber.reauth.clear`）に、消したかどうかを残す。
+        状態・ルール・取得先の変更と削除では aka-radius が自分で文脈を消すので、その後に呼ぶ必要はない。
+      responses:
+        '204':
+          description: 消した（文脈がなかった場合を含む）
+        '404':
+          $ref: '#/components/responses/SubscriberNotFound'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -889,7 +916,7 @@ components:
 
     Status:
       type: object
-      required: [version, build, nodeName, startedAt, subscriberCount, clientCount, sources, sourcesLoadedAt, stampVendorId, stampVendorType, adminClients, adminClientsLoadedAt]
+      required: [version, build, nodeName, startedAt, subscriberCount, clientCount, reauthContextCount, sources, sourcesLoadedAt, stampVendorId, stampVendorType, adminClients, adminClientsLoadedAt]
       properties:
         version:
           type: string
@@ -910,6 +937,10 @@ components:
           type: integer
           format: int64
           description: RADIUS クライアントの数。
+        reauthContextCount:
+          type: integer
+          format: int64
+          description: 高速再認証の文脈のある加入者の数（次の認証を高速再認証で通せる加入者）。
         sessionCount:
           type: integer
           format: int64
@@ -1006,7 +1037,7 @@ components:
 
     UsageRecord:
       type: object
-      required: [date, tenantId, imsi, authOk, sessions, seconds, inOctets, outOctets]
+      required: [date, tenantId, imsi, authOk, reauthOk, sessions, seconds, inOctets, outOctets]
       properties:
         date:
           type: string
@@ -1020,7 +1051,11 @@ components:
         authOk:
           type: integer
           format: int64
-          description: 認証の成功（Access-Accept）の回数。
+          description: フル認証の成功（Access-Accept）の回数。高速再認証は数えない。
+        reauthOk:
+          type: integer
+          format: int64
+          description: 高速再認証の成功（Access-Accept）の回数。
         sessions:
           type: integer
           format: int64

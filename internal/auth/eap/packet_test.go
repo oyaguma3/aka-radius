@@ -153,7 +153,7 @@ func TestBuildEAPFailure(t *testing.T) {
 }
 
 func TestBuildAKAIdentityRequest_AKA(t *testing.T) {
-	data, err := BuildAKAIdentityRequest(10, eapaka.TypeAKA)
+	data, err := BuildAKAIdentityRequest(10, eapaka.TypeAKA, RequestPermanentID)
 	if err != nil {
 		t.Fatalf("予期しないエラー: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestGetEAPIdentifier_ShortData(t *testing.T) {
 }
 
 func TestBuildAKAIdentityRequest_AKAPrime(t *testing.T) {
-	data, err := BuildAKAIdentityRequest(20, eapaka.TypeAKAPrime)
+	data, err := BuildAKAIdentityRequest(20, eapaka.TypeAKAPrime, RequestPermanentID)
 	if err != nil {
 		t.Fatalf("予期しないエラー: %v", err)
 	}

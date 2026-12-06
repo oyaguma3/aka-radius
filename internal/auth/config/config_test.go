@@ -81,6 +81,10 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.FallbackSecret != "" {
 		t.Errorf("FallbackSecret default = %q, want %q", cfg.FallbackSecret, "")
 	}
+	// 仮名は時間の期限で断らない（永続 ID を返さない設定の端末が、読めない仮名のまま戻れなくなるため）
+	if cfg.PseudonymMaxAge != 0 {
+		t.Errorf("PseudonymMaxAge default = %v, want 0", cfg.PseudonymMaxAge)
+	}
 }
 
 func TestLoadMissingRequired(t *testing.T) {

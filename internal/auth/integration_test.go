@@ -15,6 +15,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/auth/source/sourcetest"
 	"github.com/oyaguma3/aka-radius/internal/auth/store"
 	"github.com/oyaguma3/aka-radius/internal/envconf"
+	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
@@ -55,6 +56,12 @@ const itTenant = 42
 // テナント itTenant のどの NAS-Identifier・SSID も VLAN 100 で許す。
 func startAuth(t *testing.T) *itEnv {
 	t.Helper()
+	return startAuthWith(t, nil, nil)
+}
+
+// startAuthWith は、設定を変え（configure）、仮名の鍵（keys）を渡して auth を立てる。
+func startAuthWith(t *testing.T, configure func(*config.Config), keys *pseudonym.Holder) *itEnv {
+	t.Helper()
 	mr := miniredis.RunT(t)
 	mr.HSet("client:127.0.0.1", "secret", itSecret, "trust_stamp", "1")
 
@@ -89,7 +96,10 @@ func startAuth(t *testing.T) *itEnv {
 		t.Fatal(err)
 	}
 	cfg.ListenAddr = pc.LocalAddr().String()
-	srv := newServer(cfg, vc, registry)
+	if configure != nil {
+		configure(cfg)
+	}
+	srv := newServer(cfg, vc, registry, keys)
 	go func() { _ = srv.Serve(pc) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

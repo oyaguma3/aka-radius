@@ -15,6 +15,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/audit"
 	"github.com/oyaguma3/aka-radius/internal/auth/source"
 	"github.com/oyaguma3/aka-radius/internal/clients"
+	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	"github.com/oyaguma3/aka-radius/internal/usage"
@@ -54,6 +55,7 @@ func newTestAPI(t *testing.T) *testAPI {
 			{ID: "other", Name: "other", BaseURL: "https://other/nudm-ueau/v1", Timeout: time.Second},
 		}},
 		Clients:      clients.NewStore(rdb),
+		Reauth:       reauth.NewStore(rdb, nil),
 		SourceStatus: source.NewStatusStore(rdb),
 		Audit:        audit.NewRecorder(rdb, 1000, nil, log),
 		Log:          log,
@@ -464,5 +466,94 @@ func TestUsage(t *testing.T) {
 	}
 	for _, q := range []string{"", "date=20261028", "date=2026-10-28&cursor=x", "date=2026-10-28&limit=0"} {
 		a.wantStatus(t, "GET", "/admin/v2/usage?"+q, "", http.StatusBadRequest, causeInvalidQueryParam)
+	}
+}
+
+// 高速再認証の文脈を消す口、/status の数、/usage の再認証の回数（2.1.0）。
+func TestReauthContextAndUsage(t *testing.T) {
+	a := newTestAPI(t)
+	const imsi = "440100123456789"
+	if code, body, _ := a.do(t, "POST", "/admin/v2/subscribers", `{"imsi":"`+imsi+`","state":"active","sourceId":"vecgen","rules":[{"tenantId":42,"nasId":"*","ssids":["*"]}]}`); code != 201 {
+		t.Fatalf("create: %d %v", code, body)
+	}
+	putContext := func() {
+		t.Helper()
+		_ = a.mr.Set(reauth.IMSIKey(imsi), "4abc")
+		a.mr.HSet(reauth.Key("4abc"), "imsi", imsi)
+		if _, err := a.mr.ZAdd(reauth.IndexKey, float64(time.Now().Add(time.Hour).Unix()), imsi); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() float64 {
+		t.Helper()
+		code, body, _ := a.do(t, "GET", "/admin/v2/status", "")
+		if code != 200 {
+			t.Fatalf("status: %d", code)
+		}
+		n, ok := body["reauthContextCount"].(float64)
+		if !ok {
+			t.Fatalf("reauthContextCount is missing: %v", body)
+		}
+		return n
+	}
+
+	putContext()
+	if got := count(); got != 1 {
+		t.Fatalf("reauthContextCount = %v, want 1", got)
+	}
+	if code, _, _ := a.do(t, "DELETE", "/admin/v2/subscribers/"+imsi+"/reauth", ""); code != 204 {
+		t.Fatalf("clear: %d", code)
+	}
+	if a.mr.Exists(reauth.IMSIKey(imsi)) || a.mr.Exists(reauth.Key("4abc")) || count() != 0 {
+		t.Fatal("the context was left")
+	}
+	// 文脈がなくても 204。いない加入者は 404
+	if code, _, _ := a.do(t, "DELETE", "/admin/v2/subscribers/"+imsi+"/reauth", ""); code != 204 {
+		t.Fatalf("clear again: %d", code)
+	}
+	if code, _, _ := a.do(t, "DELETE", "/admin/v2/subscribers/440100000000009/reauth", ""); code != 404 {
+		t.Fatalf("clear unknown: %d", code)
+	}
+	// 監査ログに、消したかどうかが残る
+	code, body, _ := a.do(t, "GET", "/admin/v2/audit-logs", "")
+	logs := body
+	var cleared []any
+	items, _ := logs["items"].([]any)
+	for _, it := range items {
+		if e := it.(map[string]any); e["action"] == "subscriber.reauth.clear" {
+			cleared = append(cleared, e["detail"].(map[string]any)["cleared"])
+		}
+	}
+	if code != 200 || len(cleared) != 2 || cleared[0] != false || cleared[1] != true {
+		t.Fatalf("audit logs: %d %v", code, cleared)
+	}
+
+	// 状態を変えると文脈が消える（管理API を通した変更でも）
+	putContext()
+	if code, _, _ := a.do(t, "PUT", "/admin/v2/subscribers/"+imsi+"/state", `{"state":"inactive"}`); code != 200 {
+		t.Fatalf("set state: %d", code)
+	}
+	if count() != 0 {
+		t.Fatal("the context was left after the state change")
+	}
+
+	// /usage: フル認証と高速再認証は別の項目
+	u := usage.NewStore(a.rdb)
+	now := time.Now()
+	for range 2 {
+		if err := u.AddReauthOK(t.Context(), now, 42, imsi); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := u.AddAuthOK(t.Context(), now, 42, imsi); err != nil {
+		t.Fatal(err)
+	}
+	code, body, _ = a.do(t, "GET", "/admin/v2/usage?date="+usage.Day(now)[:4]+"-"+usage.Day(now)[4:6]+"-"+usage.Day(now)[6:], "")
+	items, _ = body["items"].([]any)
+	if code != 200 || len(items) != 1 {
+		t.Fatalf("usage: %d %v", code, body)
+	}
+	if rec := items[0].(map[string]any); rec["authOk"] != float64(1) || rec["reauthOk"] != float64(2) {
+		t.Fatalf("usage record = %v", rec)
 	}
 }

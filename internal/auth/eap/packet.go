@@ -70,17 +70,28 @@ func BuildEAPFailure(identifier uint8) ([]byte, error) {
 	return buf, nil
 }
 
-// BuildAKAIdentityRequest はフル認証誘導用のAKA-Identity Requestパケットを構築する
-// AT_PERMANENT_ID_REQを含む
-func BuildAKAIdentityRequest(identifier uint8, eapType uint8) ([]byte, error) {
+// IdentityRequest は AKA-Identity で端末に求める ID の種類（RFC 4187 §4.1）
+type IdentityRequest int
+
+const (
+	// RequestPermanentID は永続 ID を求める（AT_PERMANENT_ID_REQ）
+	RequestPermanentID IdentityRequest = iota
+	// RequestFullAuthID は仮名か永続 ID を求める（AT_FULLAUTH_ID_REQ。再認証 ID は返さない）
+	RequestFullAuthID
+)
+
+// BuildAKAIdentityRequest は、ID を求める AKA-Identity Request パケットを構築する
+func BuildAKAIdentityRequest(identifier uint8, eapType uint8, want IdentityRequest) ([]byte, error) {
+	var attr eapaka.Attribute = &eapaka.AtPermanentIdReq{}
+	if want == RequestFullAuthID {
+		attr = &eapaka.AtFullauthIdReq{}
+	}
 	pkt := &eapaka.Packet{
 		Code:       eapaka.CodeRequest,
 		Identifier: identifier,
 		Type:       eapType,
 		Subtype:    eapaka.SubtypeIdentity,
-		Attributes: []eapaka.Attribute{
-			&eapaka.AtPermanentIdReq{},
-		},
+		Attributes: []eapaka.Attribute{attr},
 	}
 	return pkt.Marshal()
 }

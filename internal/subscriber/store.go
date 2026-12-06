@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -132,7 +133,7 @@ type Patch struct {
 }
 
 // updateScript は取得先とルールを変える。いなければ 0、terminated なら -1、変えたら 1 を返す。
-// 取得先を変えたら、取得先ごとの数を付け替える。
+// 取得先を変えたら、取得先ごとの数を付け替える。変えたら、高速再認証の文脈を消す（次の認証はフル認証になる）。
 var updateScript = redis.NewScript(`
 local f = redis.call('HMGET', KEYS[1], 'state', 'source_id')
 if not f[1] then return 0 end
@@ -144,6 +145,7 @@ if ARGV[1] ~= '' and ARGV[1] ~= f[2] then
 end
 if ARGV[2] ~= '' then redis.call('HSET', KEYS[1], 'rules', ARGV[2]) end
 redis.call('HSET', KEYS[1], 'updated_at', ARGV[3])
+` + reauth.DropScript("KEYS[2]", "ARGV[5]") + `
 return 1
 `)
 
@@ -160,7 +162,7 @@ func (s *Store) Update(ctx context.Context, imsi string, p Patch) error {
 		}
 		rules = string(b)
 	}
-	n, err := updateScript.Run(ctx, s.rdb, []string{Key(imsi)}, source, rules, s.timestamp(), KeyPrefixSourceCount).Int()
+	n, err := updateScript.Run(ctx, s.rdb, []string{Key(imsi), reauth.IMSIKey(imsi)}, source, rules, s.timestamp(), KeyPrefixSourceCount, reauth.KeyPrefix).Int()
 	if err != nil {
 		return fmt.Errorf("update subscriber: %w", err)
 	}
@@ -175,19 +177,21 @@ func (s *Store) Update(ctx context.Context, imsi string, p Patch) error {
 
 // stateScript は状態を変える。terminated からの変更は、この口ではなく reinstate だけで行う。
 // 戻り値: {0} いない、{-1, 今の状態} 許されない、{2, 今の状態} 同じ状態、{1, 前の状態} 変えた。
+// 変えたら、高速再認証の文脈を消す（停止・解約の後に、手元の鍵だけで再認証させない）。
 var stateScript = redis.NewScript(`
 local cur = redis.call('HGET', KEYS[1], 'state')
 if not cur then return {0} end
 if cur == ARGV[1] then return {2, cur} end
 if cur == 'terminated' then return {-1, cur} end
 redis.call('HSET', KEYS[1], 'state', ARGV[1], 'state_changed_at', ARGV[2], 'updated_at', ARGV[2])
+` + reauth.DropScript("KEYS[2]", "ARGV[3]") + `
 return {1, cur}
 `)
 
 // SetState は状態を変え、前の状態を返す。同じ状態なら何もせず unchanged を返す。
 // いなければ ErrNotFound、terminated からの変更なら ErrTransitionNotAllowed を返す。
 func (s *Store) SetState(ctx context.Context, imsi string, to State) (from State, unchanged bool, err error) {
-	res, err := stateScript.Run(ctx, s.rdb, []string{Key(imsi)}, string(to), s.timestamp()).Slice()
+	res, err := stateScript.Run(ctx, s.rdb, []string{Key(imsi), reauth.IMSIKey(imsi)}, string(to), s.timestamp(), reauth.KeyPrefix).Slice()
 	if err != nil {
 		return "", false, fmt.Errorf("set subscriber state: %w", err)
 	}
@@ -200,13 +204,14 @@ local cur = redis.call('HGET', KEYS[1], 'state')
 if not cur then return {0} end
 if cur ~= 'terminated' then return {-1, cur} end
 redis.call('HSET', KEYS[1], 'state', 'inactive', 'state_changed_at', ARGV[1], 'updated_at', ARGV[1])
+` + reauth.DropScript("KEYS[2]", "ARGV[2]") + `
 return {1, cur}
 `)
 
 // Reinstate は terminated の加入者を inactive に戻し、前の状態を返す。
 // いなければ ErrNotFound、terminated でなければ ErrTransitionNotAllowed を返す。
 func (s *Store) Reinstate(ctx context.Context, imsi string) (State, error) {
-	res, err := reinstateScript.Run(ctx, s.rdb, []string{Key(imsi)}, s.timestamp()).Slice()
+	res, err := reinstateScript.Run(ctx, s.rdb, []string{Key(imsi), reauth.IMSIKey(imsi)}, s.timestamp(), reauth.KeyPrefix).Slice()
 	if err != nil {
 		return "", fmt.Errorf("reinstate subscriber: %w", err)
 	}
@@ -240,13 +245,14 @@ if f[1] == 'active' then return -1 end
 redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[2], ARGV[1])
 if f[2] then redis.call('DECR', ARGV[2] .. f[2]) end
+` + reauth.DropScript("KEYS[3]", "ARGV[3]") + `
 return 1
 `)
 
 // Delete は加入者を物理削除する。いなければ ErrNotFound、active なら ErrActive を返す。
-// セッションは消さない（期限で消える。MVP の設計概要 §11.2）。
+// セッションは消さない（期限で消える。MVP の設計概要 §11.2）。高速再認証の文脈は消す。
 func (s *Store) Delete(ctx context.Context, imsi string) error {
-	n, err := deleteScript.Run(ctx, s.rdb, []string{Key(imsi), KeyIndex}, imsi, KeyPrefixSourceCount).Int()
+	n, err := deleteScript.Run(ctx, s.rdb, []string{Key(imsi), KeyIndex, reauth.IMSIKey(imsi)}, imsi, KeyPrefixSourceCount, reauth.KeyPrefix).Int()
 	if err != nil {
 		return fmt.Errorf("delete subscriber: %w", err)
 	}

@@ -1,10 +1,10 @@
-# D-10 Acct Server詳細設計書 (r20)
+# D-10 Acct Server詳細設計書 (r21)
 
 ## 1. 概要
 
 ### 1.1 目的
 
-本書は、aka-radius の RADIUS Accounting サーバー（サブコマンド `aka-radius acct`。以下 acct）の設計を定義する。決定事項と段階の記録は設計概要（`docs/design-overview.md`）の §9・§10 にあり、本書はその作りを詳しく書く。正はコード（`internal/acct` と、共通のパッケージ `internal/radiussrv`・`internal/sessions`・`internal/usage`）である。
+本書は、aka-radius の RADIUS Accounting サーバー（サブコマンド `aka-radius acct`。以下 acct）の設計を定義する。決定事項と段階の記録は設計概要（`docs/design-overview.md`）の §9・§10 にあり、本書はその作りを詳しく書く。正はコード（`internal/acct` と、共通のパッケージ `internal/radiussrv`・`internal/sessions`・`internal/usage`・`internal/pseudonym`）である。
 
 ### 1.2 範囲
 
@@ -13,7 +13,7 @@
 | 受信と応答 | UDP 1813、共有シークレットの解決、Request Authenticator の検証、属性の取り出し、Accounting-Response（Proxy-State を返す）、Status-Server |
 | 受け口の守り | 重複した要求への応答の再送（重複応答のキャッシュ）、要求の期限、同時に処理する上限（auth と共通の `radiussrv.Guard`） |
 | Accounting の記録 | 重複と順序の判定、前回の累計からの増分、利用の集計への足し込み、セッションと索引の更新を 1 つの Lua で行う（§5） |
-| テナントと IMSI | テナントの刻印（VSA）による判定、セッションと重複の判定のキーとの突き合わせ（§5.5） |
+| テナントと IMSI | テナントの刻印（VSA）による判定、セッションと重複の判定のキーとの突き合わせ、User-Name の永続 ID と仮名からの IMSI（仮名は鍵で戻す。§5.5） |
 | 定期の処理 | セッションの索引の掃除とセッションの数え上げ（1 時間ごと。§6） |
 | NAS の起動と停止 | Accounting-On / Off（ログだけ） |
 
@@ -21,14 +21,14 @@
 
 | 文書 | 参照する内容 |
 |---|---|
-| 設計概要 `docs/design-overview.md` | §6.1（キー）、§8.3（刻印）、§9（重複応答のキャッシュ）、§10（Accounting と利用の集計）、§17.1 の「段階 2-4 で決めたこと」（J1〜J12） |
-| 運用ガイド `docs/operation-guide.md` | 6.3（Accounting と利用の集計）、9 章（ログ）、12 章（障害時の確かめ） |
+| 設計概要 `docs/design-overview.md` | §6.1（キー）、§8.3（刻印）、§8.5（仮名）、§8.6（高速再認証）、§9（重複応答のキャッシュ）、§10（Accounting と利用の集計）、§17.1 の「段階 2-4 で決めたこと」（J1〜J12）と「仮名と高速再認証で決めたこと」（PR8） |
+| 運用ガイド `docs/operation-guide.md` | 6.3（Accounting と利用の集計）、9 章（ログ）、12 章（障害時の確かめ）、13 章（仮名と高速再認証。鍵のファイルと読み直し） |
 | D-01 aka-radius 設計仕様書 | 全体の構成 |
 | D-02 Valkey データ設計仕様書 | `acct:seen:`・`sess:`・`idx:sess:`・`usage:`・`stat:sessions` の形 |
 | D-04 ログ仕様設計書 | event_id とログの項目 |
 | D-06 エラーハンドリング詳細設計書 | 誤りの分類と RADIUS の応答 |
-| D-08 インフラ設定・運用設計書 | compose、環境変数、公開範囲 |
-| D-09 Auth Server詳細設計書 | セッションの作成（Class）と、利用の集計の `auth_ok` |
+| D-08 インフラ設定・運用設計書 | compose、環境変数、公開範囲、仮名の鍵のファイルの置き場所 |
+| D-09 Auth Server詳細設計書 | セッションの作成（Class）、利用の集計の `auth_ok`・`reauth_ok`、仮名と再認証 ID の発行 |
 | aka-mvpset の課金レコード（`docs/charging-records.md`） | §5.2（利用の集計の項目と使い方） |
 
 ### 1.4 対象外
@@ -38,6 +38,7 @@
 | Acct-Delay-Time による時刻の補正 | 使わない（日の割り当ては Event-Timestamp か受け取った時刻。§5.6） |
 | 複数の Class | 最初に読めた UUID の 1 つだけを使う |
 | Accounting-On / Off による NAS のセッションの一括の終了 | しない。セッションは期限（24 時間）で消える |
+| 再認証 ID の User-Name からの IMSI | 決められない（高速再認証の文脈は 1 回で使い切りで、残らない）。Class のセッションか重複の判定のキーで決まる（§5.5） |
 | CoA / Disconnect | 持たない（設計概要 §2） |
 
 ### 1.5 準拠する規格
@@ -49,6 +50,7 @@
 | RFC 2869 | Acct-Input/Output-Gigawords、Event-Timestamp |
 | RFC 5080 §2.2.2 | 重複した要求の見分け方（送信元、Identifier、Request Authenticator） |
 | RFC 5997 | Status-Server |
+| RFC 4187 §4.1.1、3GPP TS 23.003 | User-Name に写る EAP の Identity の種類（永続 ID・仮名・再認証 ID）と先頭の文字 |
 
 ### 1.6 用語
 
@@ -59,20 +61,23 @@
 | 重複の判定のキー | `acct:seen:{送信元の IP}:{NAS-Identifier か NAS-IP-Address}:{Acct-Session-Id}`。最後の種類と前回の累計、IMSI、テナントを持つ |
 | セッション | auth が Access-Accept で作る `sess:{uuid}`。UUID は Access-Accept の Class で NAS に渡り、Accounting で返ってくる |
 | 刻印 | エッジが付けるテナントの ID（Vendor-Specific。既定は Vendor-Id 32473、Vendor-Type 1） |
+| 永続 ID・仮名・再認証 ID | EAP の Identity の 3 つの種類。永続 ID は先頭 `0`（EAP-AKA）・`6`（EAP-AKA'）に IMSI が続く。仮名（先頭 `2`・`7`）は auth が IMSI を鍵で暗号化して渡したもの、再認証 ID（先頭 `4`・`8`）は高速再認証のために渡した乱数（設計概要 §8.5・§8.6）。AP は EAP の Identity を User-Name に写すので、Accounting の User-Name はこのどれかになる |
+| 仮名の鍵のファイル | 仮名を作り、IMSI に戻すための鍵のファイル（`RADIUS_PSEUDONYM_KEYS_FILE`）。auth と acct が同じファイルを読む |
 
 ## 2. パッケージ構成
 
 | パッケージ | 役目 |
 |---|---|
-| `internal/acct` | 入口（`Main`）。設定・ログ・Valkey・healthcheck の口・RADIUS サーバーを組み立て、セッションの索引の掃除（§6）を動かす |
+| `internal/acct` | 入口（`Main`）。設定・ログ・Valkey・healthcheck の口・RADIUS サーバーを組み立て、仮名の鍵のファイルを読み（起動のときと `SIGHUP`。§9）、セッションの索引の掃除（§6）を動かす |
 | `internal/acct/config` | 環境変数の読み込みと固定値（§3） |
 | `internal/acct/server` | RADIUS のハンドラー。Code の振り分け、Request Authenticator の検証、属性の取り出し、Accounting-Response の送信 |
 | `internal/acct/radius` | 属性の取り出し（Gigawords・Event-Timestamp を含む）、Request Authenticator の計算、Accounting-Response の組み立て |
-| `internal/acct/processor` | 1 つの Accounting-Request の処理。刻印のテナント、User-Name の IMSI、日の割り当てを決めて記録に渡し、結果をログに出す |
+| `internal/acct/processor` | 1 つの Accounting-Request の処理。刻印のテナント、User-Name の IMSI（永続 ID か、仮名を鍵で戻したもの）、日の割り当てを決めて記録に渡し、結果をログに出す |
 | `internal/acct/store` | 記録の Lua（`accountScript`）と、重複の判定のキー |
 | `internal/radiussrv` | auth と共通の受け口（待ち受け、受けたパケットの goroutine への受け渡し、パニックの回復、`Guard`、共有シークレット、刻印の信頼の印、Proxy-State、Status-Server） |
 | `internal/sessions` | セッションと索引のキー、掃除（auth・acct・admin で共通） |
 | `internal/usage` | 利用の集計のキー、日の割り当て、期限（auth・acct・admin で共通） |
+| `internal/pseudonym` | 仮名の鍵のファイルの読み込み（`LoadInto`）と、仮名を IMSI に戻す処理（`Keyring.Open`）。auth と共通で、acct は戻すことだけに使う（仮名を作らない） |
 | `internal/health`・`internal/envconf`・`internal/logging`・`internal/valkey` | healthcheck の口、環境変数、ログ、Valkey の接続（共通） |
 
 - 依存は `acct` → `server` → `processor` → `store` の向きで、共通のパッケージはサブコマンドのパッケージを読まない。
@@ -89,6 +94,7 @@
 | `RADIUS_ACCT_LISTEN_ADDR` | `:1813` | 待ち受け（コンテナの中。公開先は compose の `RADIUS_UDP_BIND`） |
 | `RADIUS_FALLBACK_SECRET` | 空 | 予備の共有シークレット。空なら、RADIUS クライアントとして登録していない送信元のパケットは捨てる。設定すると起動のときに WARN を出す |
 | `RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE` | `32473`・`1` | 刻印の Vendor-Id と Vendor-Type（auth と同じ値にする） |
+| `RADIUS_PSEUDONYM_KEYS_FILE` | `/etc/aka-radius/pseudonym/keys` | 仮名の鍵のファイル（auth と同じファイル。compose は `deployments/pseudonym/` を読み取り専用でマウントする）。User-Name が仮名の Accounting の IMSI を決めるのに使う。なくても、読めなくても起動する（§9） |
 | `RADIUS_REQUEST_TIMEOUT` | `4s` | 要求 1 つの処理の期限（500ms〜30s） |
 | `RADIUS_MAX_INFLIGHT` | `256` | 同時に処理する要求の上限 |
 | `RADIUS_LOG_LEVEL` | `INFO` | ログのレベル |
@@ -130,7 +136,7 @@
 | Acct-Status-Type（40） | 必須。1 Start、2 Stop、3 Interim-Update、7 Accounting-On、8 Accounting-Off |
 | Acct-Session-Id（44） | Start・Stop・Interim では必須。重複の判定のキーとセッションの `acct_id` |
 | Class（25） | UUID として読めればセッションの ID |
-| User-Name（1） | セッションも重複の判定のキーも IMSI を持たないときに、永続 ID（`0<IMSI>@realm`・`6<IMSI>@realm`、または 15 桁）から IMSI を取る |
+| User-Name（1） | セッションも重複の判定のキーも IMSI を持たないときに、永続 ID（`0<IMSI>@realm`・`6<IMSI>@realm`、または 15 桁）から IMSI を取る。仮名（`2`・`7` で始まる 23 文字）なら鍵で IMSI に戻す（§5.5） |
 | NAS-Identifier（32）・NAS-IP-Address（4） | 重複の判定のキー（NAS-Identifier、なければ NAS-IP-Address）。NAS-Identifier はセッションとログにも残す |
 | Acct-Session-Time（46） | 時間の累計 |
 | Acct-Input/Output-Octets（42・43）と Gigawords（52・53） | 送受信の量の累計（Gigawords × 2^32 + Octets） |
@@ -174,7 +180,7 @@ auth と共通の `radiussrv.Guard` が、ハンドラーの前で受け持つ�
 7. 重複の判定のキーに、今回の種類・累計・IMSI・テナントを書き、期限を 24 時間に延ばす。
 8. セッションがあれば、更新して期限と索引を延ばす（Stop なら消す）（§5.8）。
 
-- 呼び出し側（`processor`）が Lua の前に決めるのは、刻印のテナント（信頼の印は Valkey の `client:{ip}` を引く）、User-Name の IMSI、足し込む日の 3 つ。
+- 呼び出し側（`processor`）が Lua の前に決めるのは、刻印のテナント（信頼の印は Valkey の `client:{ip}` を引く）、User-Name の IMSI（永続 ID か、仮名を鍵で戻したもの。§5.5）、足し込む日の 3 つ。仮名を戻すのはプロセスの中の計算で、Valkey を引かない（対応表を持たない）。
 - 本PoC（eapaka-radius-server-poc）は重複の判定を GET と SET の 2 回で行い、セッションの更新も別の操作だったので原子的でなかった。累計も持たず、利用の集計もなかった。
 
 ### 5.2 読み書きするキー
@@ -237,10 +243,31 @@ IMSI:
 |---|---|
 | 1 | セッションの IMSI |
 | 2 | 重複の判定のキーに残した IMSI |
-| 3 | User-Name の永続 ID（`0`・`6` に続く 15 桁、または 15 桁。`@` より後は見ない） |
+| 3 | User-Name（`@` より後は見ない）。永続 ID（`0`・`6` に続く 15 桁、または 15 桁）ならその IMSI。仮名（`2`・`7` で始まる 23 文字）なら、仮名の鍵で戻した IMSI |
 | 4 | どれもなければ集計しない（`ACCT_IMSI_UNKNOWN`、WARN。User-Name をログに出す） |
 
 - 一度決まった IMSI とテナントは重複の判定のキーに残るので、Class のない Interim・Stop や、セッションが消えた後の Accounting でも同じ値で集計する。
+
+User-Name の仮名（設計概要 §10.2。仮名と高速再認証の PR8）:
+
+- AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の Accounting の User-Name は仮名になる。実機での確かめ（2026-12-06）では、AP は EAP-Response/Identity の値（端末が最初に出した ID）をそのまま入れた。AKA-Identity の往復で別の ID に落ちても変わらないので、auth が読めなかった古い再認証 ID やほかの EAP サーバーの仮名のこともある。IMSI の決め方は変えない（まず Class のセッション。Access-Accept に User-Name を返して AP に使わせることはしない。設計概要 §17.1 の PR18）。acct は auth と同じ鍵のファイルを読み、仮名を IMSI に戻す（`internal/pseudonym` の `Keyring.Open`。仮名の形と鍵のファイルの形は設計概要 §8.5・D-09）。
+- 仮名の期限（`RADIUS_PSEUDONYM_MAX_AGE`）は見ない。既定（`0`）では auth も時間の期限で断らない。auth に時間を設定したときも、期限は認証のときに auth が確かめてあり、長いセッションの Accounting でも IMSI を決められるように、acct は見ない。発行の時刻が今より 1 時間以上先のものは、auth と同じく読めないものとして扱う。
+- 鍵は、鍵のファイルにあるどの世代でも戻せる（発行に使う最後の行の鍵に限らない）。鍵の印に当たる行を消した後の仮名は戻せない。
+- 次のものは User-Name から IMSI を取れない（空として 4 に進む）。
+
+| User-Name | 理由 |
+|---|---|
+| 再認証 ID（`4`・`8` で始まる） | 乱数で、IMSI を含まない。高速再認証の文脈は 1 回で使い切りなので、後から引くこともできない |
+| 読めない仮名 | acct が鍵を読み込んでいない（鍵のファイルがない・読めない）、鍵の印に当たる鍵がない、戻した中身が IMSI の形でない・仮名の形でない（ほかの鍵の仮名、ほかの EAP サーバーが渡した仮名、でたらめな値） |
+| エッジが NAS-Identifier と同じ値で補った User-Name | User-Name のない Accounting に、エッジが NAS-Identifier の値を入れることがある。永続 ID にも仮名にも当たらないので、IMSI と読み違えない |
+| ない、ほかの形 | — |
+
+`ACCT_IMSI_UNKNOWN` になる場面:
+
+- 集計しないのは、1〜3 のどれでも IMSI が決まらないときだけである。高速再認証で通った端末は、Access-Accept のたびに auth が新しいセッションと Class を作る（§5.8）ので、User-Name が再認証 ID でも、Class のセッション（1）で IMSI が決まる。
+- 当たるのは、Class がない（AP が Class を返さない）か Class のセッションが消えていて、重複の判定のキーにもまだ IMSI がなく（その Acct-Session-Id の最初の Accounting）、User-Name が上の表のどれかのときである。たとえば、端末が PMKSA のキャッシュでつなぎ直し、前のセッションが期限で消えた後に、再認証 ID の User-Name で新しい Acct-Session-Id の Accounting が届いたとき。
+- 仮名を発行しているのに acct が鍵を読み込んでいない（起動のログが `PSEUDONYM_KEYS_NONE`、または `PSEUDONYM_KEYS_LOAD_ERR`）と、同じ場面で仮名の User-Name も読めずに当たる。鍵のファイルを作った・入れ替えた後は、auth だけでなく acct にも読み直させる（§9）。
+- このとき重複の判定のキーとセッションの扱いは今までどおり（IMSI なしで種類と累計だけを残し、セッションは作らない。§5.8）。後から Class のセッションや読める User-Name で IMSI が決まれば、その回からの増分を集計する。
 
 ### 5.6 日の割り当て
 
@@ -258,14 +285,16 @@ IMSI:
 | `sessions` | Start（重複でないもの） | 1 |
 | `seconds` | 増分が正のとき | 時間の増分 |
 | `in_octets`・`out_octets` | 増分が正のとき | 送受信の量の増分 |
-| `auth_ok` | auth の Access-Accept（acct は足さない。D-09） | 1 |
+| `auth_ok` | auth の Access-Accept（フル認証。acct は足さない。D-09） | 1 |
+| `reauth_ok` | auth の Access-Accept（高速再認証。acct は足さない。D-09） | 1 |
 
 - 何かを足したときは、キーと索引の期限を付け、索引 `usage:idx:{日}` にメンバー `{tenantId}:{imsi}` を足す。
-- 集計は aka-ossbss が管理API の `GET /admin/v2/usage?date=YYYY-MM-DD` で毎日取り出す（課金レコード §5.2）。
+- 集計は aka-ossbss が管理API の `GET /admin/v2/usage?date=YYYY-MM-DD` で毎日取り出す（課金レコード §5.2）。課金レコードの「認証の成功」は `auth_ok`（フル認証）だけで、`reauth_ok` は別の項目（`reauthOk`）で出る（D-13）。
+- `sessions` は重複でない Accounting-Start の数で、その前の認証がフル認証か高速再認証かによらない。
 
 ### 5.8 セッションと索引
 
-- Class の UUID で `sess:{uuid}` を引く。セッションは auth が Access-Accept で作る（D-09）。
+- Class の UUID で `sess:{uuid}` を引く。セッションは auth が Access-Accept で作る（D-09）。フル認証でも高速再認証でも、Accept のたびに新しいセッション（新しい UUID の Class）を作る。高速再認証の前のセッションは、AP が Stop を送れば消え、送らなければ期限で消える。
 - Start・Interim: `nas_ip`（送信元）、`nas_identifier`、`calling_station_id`、`client_ip`（Framed-IP-Address）、`acct_id`、`last_update` と最後の累計（`seconds`・`input_octets`・`output_octets`。表示用）を書き、Start では `start_time` も書く。期限を受けた時刻から 24 時間に延ばし、IMSI とテナントの索引のスコアも同じ期限にする。
 - Stop: セッションを消し、索引から外す。
 - Class があってセッションが消えている（Access-Accept を経ないつなぎ直し、期限切れ、auth の作成の失敗）とき、Start・Interim で IMSI が決まれば（§5.5 の順。セッション → `acct:seen` → User-Name）、同じ Lua の中でセッションを作り直す（段階 6-5。aka-mvpset の確認事項 C6-4）。`imsi`・`tenant_id` は Accounting で決めた値（テナントは刻印 → `acct:seen` → `0`）、`start_time` は今から Acct-Session-Time を引いた時刻にし、その後は Start・Interim と同じように項目・期限・索引を書く。`ACCT_SESSION_RESUMED`（INFO）を出す。端末が PMKSA のキャッシュでつなぎ直すと、AP は前の Class を付けて Accounting を送るが、Access-Accept がないのでセッションはない（受入試験の予行で、一晩に 163 回 `ACCT_SESSION_NOT_FOUND` が出た）。
@@ -324,7 +353,7 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 | `ACCT_SEQUENCE_ERR` | WARN | 順序の誤り（`reason`） |
 | `ACCT_SESSION_RESUMED` | INFO | Class のセッションがなかったので作り直した（§5.8） |
 | `ACCT_SESSION_NOT_FOUND` | WARN | Class がない、セッションがなく作り直せない（集計だけ） |
-| `ACCT_TENANT_UNKNOWN`・`ACCT_IMSI_UNKNOWN` | WARN | テナント `0` で集計した・集計しなかった |
+| `ACCT_TENANT_UNKNOWN`・`ACCT_IMSI_UNKNOWN` | WARN | テナント `0` で集計した・集計しなかった（§5.5。`ACCT_IMSI_UNKNOWN` は `user_name` を出す。再認証 ID や読めない仮名のこともある） |
 | `ACCT_STAMP_MULTIPLE`・`ACCT_STAMP_INVALID` | WARN | 刻印を使わなかった |
 | `ACCT_STAMP_LOOKUP_ERR` | ERROR | 刻印の信頼の印を読めなかった |
 | `ACCT_USAGE_TOO_OLD`・`ACCT_EVENT_TIMESTAMP_FUTURE` | WARN | 日の割り当て（§5.6） |
@@ -333,8 +362,12 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 | `ACCT_DUPLICATE_DROPPED` | DEBUG | 処理中の重複を捨てた |
 | `SESSION_SWEPT`・`SESSION_SWEEP_ERR` | INFO・ERROR | セッションの索引の掃除 |
 | `VALKEY_CONN_ERR` | ERROR | 起動のときに Valkey に届かない、記録できない |
+| `PSEUDONYM_KEYS_LOADED`・`PSEUDONYM_KEYS_RELOADED` | INFO | 仮名の鍵のファイルを読んだ（起動のとき・`SIGHUP`。`count`・`issuing_indicator`。鍵の値は出さない） |
+| `PSEUDONYM_KEYS_NONE` | INFO | 仮名の鍵のファイルがない（User-Name の仮名を読まない。`SIGHUP` のときは前に読んだ鍵があればそのまま使い、`keeps_previous` に出す） |
+| `PSEUDONYM_KEYS_LOAD_ERR` | ERROR | 仮名の鍵のファイルはあるが読めない・形が違う（起動のときは鍵なしで続け、`SIGHUP` のときは前の鍵のまま続ける） |
 
 - 課金のログには `trace_id`・`src_ip`・`nas_identifier`・`acct_session_id` を付ける。送信元はエッジなので、AP は `nas_identifier` で見分ける。
+- acct は仮名を戻したことをログに出さない（`ACCT_START` などの `imsi` に、戻した IMSI が出る）。仮名と IMSI の対応を調べるときは、auth の `PSEUDONYM_ISSUED`・`PSEUDONYM_ACCEPTED` を見る（D-04）。
 - IMSI は既定でマスクしない（`RADIUS_LOG_MASK_IMSI=false`。設計概要の決定事項 7）。
 
 ## 9. 起動と停止
@@ -343,19 +376,32 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 2. 起動のログ（`build`・`listen_addr`・`fallback_secret`（設定の有無）・`stamp_vendor_id`・`stamp_vendor_type`・`request_timeout_ms`・`max_in_flight`）を出す。予備の共有シークレットがあれば WARN。
 3. Valkey につなぐ。届かなければ `VALKEY_CONN_ERR` を出して終了コード 1。
 4. healthcheck の口（`RADIUS_HEALTH_ADDR`。`GET /healthz` が Valkey の PING を返す）を開く。開けなければ `SYS_LISTEN_ERR` で終了コード 1。
-5. セッションの索引の掃除（§6）を始め、RADIUS の待ち受けを始める。待ち受けを開始できない（ポートが使われている）か、シグナルの前に終わったときは `SYS_LISTEN_ERR` で終了コード 1（compose の `restart` で起動し直す）。
-6. SIGTERM・SIGINT を受けたら、新しいパケットを受けるのをやめ、処理中のパケットが応答を送り終えるのを最大 5 秒待ってから待ち受けを閉じる。
+5. 仮名の鍵のファイル（`RADIUS_PSEUDONYM_KEYS_FILE`）を読む。読めれば `PSEUDONYM_KEYS_LOADED`。ファイルがなければ `PSEUDONYM_KEYS_NONE`、あるのに読めない・形が違えば `PSEUDONYM_KEYS_LOAD_ERR` を出し、どちらの場合も鍵なしで起動を続ける（User-Name の仮名を読まないだけで、ほかの記録は変わらない）。
+6. セッションの索引の掃除（§6）を始め、RADIUS の待ち受けを始める。待ち受けを開始できない（ポートが使われている）か、シグナルの前に終わったときは `SYS_LISTEN_ERR` で終了コード 1（compose の `restart` で起動し直す）。
+7. SIGTERM・SIGINT を受けたら、新しいパケットを受けるのをやめ、処理中のパケットが応答を送り終えるのを最大 5 秒待ってから待ち受けを閉じる。
+
+`SIGHUP`（`docker compose kill -s HUP acct`）を受けると、仮名の鍵のファイルを読み直す（acct が `SIGHUP` で読み直すのはこれだけ）。
+
+| 読み直しの結果 | ログ | その後に使う鍵 |
+|---|---|---|
+| 読めた | `PSEUDONYM_KEYS_RELOADED`（`count`・`issuing_indicator`） | 新しい鍵の組にまるごと差し替える |
+| ファイルがない | `PSEUDONYM_KEYS_NONE`（`keeps_previous`） | 前に読んだ鍵があればそのまま（プロセスを作り直すまで残る） |
+| 読めない・形が違う | `PSEUDONYM_KEYS_LOAD_ERR` | 前の鍵のまま |
+
+- auth は、次の ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `none` 以外）で鍵のファイルがない・読めないと起動しない（D-09）。acct は発行の設定を持たず、鍵はあれば使うだけなので、鍵がなくても起動する。前の版から入れ替えても、鍵のファイルを置かなければ今までどおり動く。
+- 鍵のファイルはディレクトリごとマウントしているので、その場で書き換えても、置き換えても、読み直しで新しい中身を読む。鍵を足す・消すときは auth と acct の両方に `SIGHUP` を送る（手順は運用ガイド 13 章）。
 
 ## 10. 試験
 
 | 層 | 置き場所 | 内容 |
 |---|---|---|
-| 単体 | `internal/acct/processor`（偽物の記録と信頼の印）、`internal/acct/radius`、`internal/acct/server` | 刻印の扱い、User-Name の IMSI、日の割り当て、ログ、属性の取り出し、Authenticator、応答 |
+| 単体 | `internal/acct/processor`（偽物の記録と信頼の印）、`internal/acct/radius`、`internal/acct/server` | 刻印の扱い、User-Name の IMSI（永続 ID、期限を過ぎた仮名を含む仮名、ほかの鍵の仮名・再認証 ID・NAS-Identifier と同じ値・鍵なしは空）、日の割り当て、ログ、属性の取り出し、Authenticator、応答 |
 | 単体（miniredis） | `internal/acct/store`、`internal/sessions`、`internal/usage` | Lua の判定・増分・集計・セッションと索引の更新、掃除 |
+| 単体 | `internal/pseudonym` | 鍵のファイルの形、仮名を作る・戻す、鍵の世代、読み込み（auth と共通） |
 | 受け口 | `internal/radiussrv` | 重複応答のキャッシュ（応答を入れてから送る）、上限、期限、本物の UDP での再送への応答 |
 | 結合（本物の Valkey と UDP） | `internal/acct/integration_test.go` | Start・Interim・Stop と再送、集計の値 |
 
-試験の方針と CI は T-01。
+試験の方針と CI は T-01。仮名の User-Name の Accounting は、手元の通し（aka-mvpset の `verify/reauth`）でも確かめた。
 
 ## 11. 未決・将来の検討
 
@@ -392,3 +438,4 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 | r18 | 2026-10-23 | PoC セット（eapaka-pocset）の pocset-v1.0.1（Go 1.27.3 への更新。crypto/x509 の CVE-2026-111943（GO-2026-6809）の修正）の反映: Dockerfile 方針のビルドのイメージを実ファイルに同期（§2.5.1 の Dockerfile の例と §2.5.2 のベースイメージ選定の表を `golang:1.27.2-bookworm` → `golang:1.27.3-bookworm`（Go 1.27.3）に） |
 | r19 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: 全面的に書き直した。§5 を、1 つの Lua（`internal/acct/store` の `accountScript`）による重複と順序の判定・前回の累計からの増分（Gigawords）・利用の集計への足し込み・セッションと索引の更新、重複の判定のキー `acct:seen:{送信元}:{NAS}:{Acct-Session-Id}`、テナントと IMSI の決め方、Event-Timestamp による日の割り当て、記録できないときは応答しないこと、Accounting-On/Off に作り直した。重複応答のキャッシュ・要求の期限・同時処理の上限（`radiussrv.Guard`）と受けたパケットの goroutine への受け渡し（§4.4）、セッションの索引の掃除（§6）を足した。環境変数を `RADIUS_` に改め、パッケージ構成・設定構造体・Dockerfile・ハンドラーや起動の処理などのコードの写しを要約にした。D-03・D-11・E-03 への参照を外した |
 | r20 | 2026-11-18 | MVP セットの段階 6-5 の Accounting のセッションの作り直し（aka-mvpset の確認事項 C6-4。受入試験の予行で、PMKSA のキャッシュのつなぎ直しのように Access-Accept を経ない Accounting が `ACCT_SESSION_NOT_FOUND`（WARN）を出し続けたため）の反映: §5.2 の `sess:` の行、§5.8 にセッションの作り直し（Start・Interim で、Class のセッションがなく IMSI が分かるとき）、§8.1 に `ACCT_SESSION_RESUMED` |
+| r21 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6・§10.2、§17.1 の「仮名と高速再認証で決めたこと」の PR8）の反映: §5.5 の IMSI の決め方の 3 番目（User-Name）に、仮名を鍵で IMSI に戻す場合を足した（期限は見ない。再認証 ID、読めない仮名、エッジが NAS-Identifier と同じ値で補った User-Name は読めない）と、`ACCT_IMSI_UNKNOWN` になる場面。§3.1 に `RADIUS_PSEUDONYM_KEYS_FILE`、§9 に鍵のファイルの読み込み（なくても読めなくても起動する）と `SIGHUP` の読み直し、§8 に `PSEUDONYM_KEYS_*`。§5.7 に `reauth_ok`（auth が足す。`auth_ok` はフル認証だけ）、§5.8 に高速再認証の Accept でも新しいセッションと Class になること。§1・§2・§4.2・§5.1・§10 を合わせた。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR13・PR18）を反映した: §5.5 に、AP が User-Name に EAP-Response/Identity の値をそのまま入れることと、IMSI の決め方は変えないこと。仮名の期限の既定が `0` になったことに合わせて、期限を見ないことの説明を直した |

@@ -90,4 +90,4 @@ EAP-AKA/AKA' の RADIUS サーバー。Wi-Fi認証（WPA2/WPA3-Enterprise）向�
 - `internal/radiussrv` — auth と acct の RADIUS の受け口（待ち受けとパニックの回復、共有シークレットの解決、刻印の信頼の印、Message-Authenticator、Proxy-State、Status-Server、停止のシグナルの処理、`Guard`（重複応答のキャッシュ・要求の期限・同時処理の上限））
 - `internal/envconf` — 環境変数の読み込み（`RADIUS_` の共通の設定。Valkey とログ）
 - 各サブコマンドで重複実装せず、共有パッケージをimportして利用すること
-- 共有パッケージの相互依存は禁止（例外: `internal/radiussrv` が `envconf`・`logging`・`clients` を読む。admin が取得先の情報のために `internal/auth/source` を読む。E-02 §3）
+- 共有パッケージの相互依存は禁止（例外: `internal/radiussrv` が `envconf`・`logging`・`clients` を読む。`internal/reauth` が `internal/pseudonym` を読む（文脈の鍵を包む）。`internal/subscriber` が `internal/reauth` を読む（加入者の変更の Lua に文脈を消す断片を足す、キーの名前）。admin が取得先の情報のために `internal/auth/source` を読む。E-02 §3）

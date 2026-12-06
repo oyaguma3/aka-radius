@@ -19,7 +19,9 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/auth/store"
 	"github.com/oyaguma3/aka-radius/internal/health"
 	"github.com/oyaguma3/aka-radius/internal/logging"
+	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
+	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	"github.com/oyaguma3/aka-radius/internal/usage"
@@ -53,6 +55,11 @@ func Main(build string) {
 		"stamp_vendor_type", cfg.StampVendorType,
 		"request_timeout_ms", cfg.Guard.RequestTimeout.Milliseconds(),
 		"max_in_flight", cfg.Guard.MaxInFlight,
+		"identity_issue", string(cfg.IdentityIssue),
+		"pseudonym_keys_file", cfg.PseudonymKeysFile,
+		"pseudonym_max_age", cfg.PseudonymMaxAge.String(),
+		"reauth_max_count", cfg.ReauthMaxCount,
+		"reauth_max_age", cfg.ReauthMaxAge.String(),
 	)
 	radiussrv.WarnFallbackSecret(cfg.FallbackSecret)
 
@@ -67,6 +74,12 @@ func Main(build string) {
 		os.Exit(1)
 	}
 	logSources("取得先の登録簿を読み込んだ", "SOURCES_LOADED", registry)
+
+	// 仮名の鍵（仮名を渡す設定なのに鍵がない・読めないときは起動しない）
+	pseudonymKeys := &pseudonym.Holder{}
+	if !loadPseudonymKeys(cfg, pseudonymKeys, "PSEUDONYM_KEYS_LOADED") {
+		os.Exit(1)
+	}
 
 	// 4. Valkeyクライアント初期化
 	valkeyClient, err := store.NewValkeyClient(cfg)
@@ -93,7 +106,7 @@ func Main(build string) {
 
 	// 5. RADIUS サーバー
 	subs := subscriber.NewStore(valkeyClient.Client())
-	srv := newServer(cfg, valkeyClient, registry)
+	srv := newServer(cfg, valkeyClient, registry, pseudonymKeys)
 
 	// 6. SIGHUP で取得先の登録簿を読み直す（失敗したら前の登録簿のまま続ける）
 	hupCh := make(chan os.Signal, 1)
@@ -101,6 +114,7 @@ func Main(build string) {
 	go func() {
 		for range hupCh {
 			reloadSources(registry, subs)
+			loadPseudonymKeys(cfg, pseudonymKeys, "PSEUDONYM_KEYS_RELOADED")
 		}
 	}()
 
@@ -149,7 +163,7 @@ func reportBreakers(registry *source.Registry, st *source.StatusStore, interval 
 }
 
 // newServer は auth の RADIUS サーバーを組み立てる（試験でも使う）。
-func newServer(cfg *config.Config, valkeyClient *store.ValkeyClient, registry *source.Registry) *radiussrv.Server {
+func newServer(cfg *config.Config, valkeyClient *store.ValkeyClient, registry *source.Registry, pseudonymKeys *pseudonym.Holder) *radiussrv.Server {
 	subs := subscriber.NewStore(valkeyClient.Client())
 	fetcher := source.NewService(sourceLookup{subs}, registry)
 	eapEngine := engine.NewEngine(
@@ -161,9 +175,22 @@ func newServer(cfg *config.Config, valkeyClient *store.ValkeyClient, registry *s
 		radiussrv.NewStampTrust(valkeyClient.Client()),
 		cfg,
 	)
+	eapEngine.SetPseudonymKeys(pseudonymKeys)
+	eapEngine.SetReauthStore(reauth.NewStore(valkeyClient.Client(), pseudonymKeys))
 	secretSource := radiussrv.NewSecretSource(radiussrv.NewClientStore(valkeyClient.Client()), cfg.FallbackSecret)
 	handler := radiussrv.NewGuard("AUTH", cfg.Guard, server.NewHandler(eapEngine, cfg.StampVendorID, cfg.StampVendorType))
 	return radiussrv.NewServer(cfg.ListenAddr, handler, secretSource)
+}
+
+// needsKeys は、鍵のファイルが要る設定かどうか。仮名は鍵で作り、再認証 ID の文脈の鍵は鍵のファイルの鍵で包む。
+func needsKeys(cfg *config.Config) bool {
+	return cfg.IdentityIssue.Pseudonym() || cfg.IdentityIssue.Reauth()
+}
+
+// loadPseudonymKeys は仮名の鍵のファイルを読み、keys に入れる（起動のときと SIGHUP のとき）。
+// 次の ID を渡す設定なのに使える鍵がないときと、ファイルはあるのに読めないときに false を返す（起動のときは起動をやめる）。
+func loadPseudonymKeys(cfg *config.Config, keys *pseudonym.Holder, eventID string) bool {
+	return pseudonym.LoadInto(keys, cfg.PseudonymKeysFile, needsKeys(cfg), eventID)
 }
 
 // sourceLookup は加入者の取得先の ID を引く（source.SubscriberLookup の実装）。

@@ -1,7 +1,7 @@
-# D-02 Valkey データ設計仕様書 (r28)
+# D-02 Valkey データ設計仕様書 (r29)
 
 - 対象: aka-radius が Valkey に置くデータ（キー、型、期限、項目、だれが書き・読むか、原子性）。
-- 正: コード（下の表の「コード」の列）と設計概要 `docs/design-overview.md` §6。本書はその要約で、食い違えばコードを正とする。
+- 正: コード（下の表の「コード」の列）と設計概要 `docs/design-overview.md` §6（高速再認証の文脈は §8.6）。本書はその要約で、食い違えばコードを正とする。
 - 関連: D-01 設計仕様書、D-09 Auth Server 詳細設計書（EAP の会話と判定）、D-10 Acct Server 詳細設計書（Accounting と利用の集計）、D-13 管理API 詳細設計書、運用ガイド `docs/operation-guide.md` の 10 章（バックアップと戻し）。
 
 ## 1. 全体方針
@@ -12,11 +12,11 @@
 | 認証 | `requirepass`（`.env` の `VALKEY_PASSWORD`。空なら compose が起動を断る） |
 | 永続化 | AOF（`appendonly yes`、`appendfsync everysec`）。バックアップはスナップショットを取るスクリプト（運用ガイドの 10 章） |
 | メモリー | `maxmemory 1gb`、`maxmemory-policy noeviction`（あふれたら書き込みが誤りになる。黙って消さない）。見積もりは §5 |
-| 構成 | 単一ノード。登録・変更・削除と Accounting の Lua は、スクリプトの中でキーを組み立てる（取得先ごとの数、利用の集計、索引）ので、クラスターでは動かない |
-| 置かないもの | 鍵（Ki・OPc）と SQN（取得先が持つ）、取得先の登録簿と証明書（ファイル。D-09）、管理クライアントのピン（ファイル）、CK・IK（auth のメモリーの中だけで使い、Valkey には書かない） |
+| 構成 | 単一ノード。登録・変更・削除と Accounting と高速再認証の文脈の Lua は、スクリプトの中でキーを組み立てる（取得先ごとの数、利用の集計、索引、再認証 ID から引く文脈）ので、クラスターでは動かない |
+| 置かないもの | 鍵（Ki・OPc）と SQN（取得先が持つ）、取得先の登録簿と証明書（ファイル。D-09）、管理クライアントのピン（ファイル）、CK・IK（auth のメモリーの中だけで使い、Valkey には書かない）、仮名と IMSI の対応表（持たない。仮名は鍵で IMSI に戻す。§2 の注記）、仮名の鍵（ファイル） |
 | 時刻の形 | 加入者と RADIUS クライアントの日時は RFC 3339（UTC、秒まで）。セッションと Accounting の時刻は Unix 秒。利用の集計の日は日本時間の `yyyymmdd` |
 
-本PoC（eapaka-radius-server-poc）からの主な変更: 鍵と SQN の入った `sub:` と `policy:` を、状態・取得先・ルールを持つ `sub:` 1 つに置き換えた。加入者と RADIUS クライアントに索引（`subs`・`clients`）を足し、`SCAN` による一覧をやめた。セッションの索引を期限つきの Sorted Set にした。利用の集計・取得先ごとの数・遮断器の状態の報告・セッションの数を足した。監査ログの Stream を `audit` に改めた。
+本PoC（eapaka-radius-server-poc）からの主な変更: 鍵と SQN の入った `sub:` と `policy:` を、状態・取得先・ルールを持つ `sub:` 1 つに置き換えた。加入者と RADIUS クライアントに索引（`subs`・`clients`）を足し、`SCAN` による一覧をやめた。セッションの索引を期限つきの Sorted Set にした。利用の集計・取得先ごとの数・遮断器の状態の報告・セッションの数を足した。監査ログの Stream を `audit` に改めた。仮名と高速再認証（2026-12）で、高速再認証の文脈（`reauth:`）を足した。
 
 ## 2. キーの一覧
 
@@ -33,13 +33,17 @@
 | `idx:sess:tenant:{tenantId}` | Sorted Set | 同上 | auth、acct | admin | 同上 |
 | `stat:sessions` | Hash | なし | acct（1 時間ごとの掃除） | admin | `internal/sessions` |
 | `acct:seen:{送信元 IP}:{NAS}:{Acct-Session-Id}` | Hash | 24 時間（受けるたびに延ばす） | acct | acct | `internal/acct/store` |
-| `usage:{yyyymmdd}:{tenantId}:{imsi}` | Hash | その日の始まりから 8 日 | auth（`auth_ok`）、acct | admin | `internal/usage`、`internal/acct/store` |
+| `usage:{yyyymmdd}:{tenantId}:{imsi}` | Hash | その日の始まりから 8 日 | auth（`auth_ok`・`reauth_ok`）、acct | admin | `internal/usage`、`internal/acct/store` |
 | `usage:idx:{yyyymmdd}` | Sorted Set | 同上 | auth、acct | admin | `internal/usage` |
 | `stat:sources` | String（JSON） | なし | auth | admin | `internal/auth/source`（`status.go`） |
 | `audit` | Stream | 件数の上限 | admin、コマンド | admin | `internal/audit` |
+| `reauth:{再認証 ID}` | Hash | フル認証からの残りの時間（§4.6） | auth（置く・取り出して消す）、admin とコマンド `reauth clear`（消す） | auth | `internal/reauth`（加入者の Lua の中で消す断片は `internal/subscriber` が使う） |
+| `reauth:imsi:{imsi}` | String | 同上 | 同上 | auth、admin | 同上 |
+| `reauth:index` | Sorted Set | なし（メンバーごとの期限をスコアに） | auth、admin | admin（`/status` の数） | `internal/reauth` |
 
 - 「admin」は管理API、「コマンド」は `aka-radius client …` などの運用のコマンド（admin のコンテナで動かす。運用ガイドの 4 章）。
 - 管理API の口と、どのキーを読むかの対応は D-13 にある。
+- 仮名のためのキーはない。仮名は IMSI を鍵のファイルの鍵で暗号化したもので、「仮名 → IMSI」の対応表を Valkey にもメモリーにも持たない（設計概要 §8.5、`internal/pseudonym`）。auth と acct は、受けた仮名を鍵で IMSI に戻す。Valkey を戻しても空にしても、発行済みの仮名は読める。鍵のファイルを失うと、発行済みの仮名はすべて読めなくなる。
 
 ## 3. 永続のデータ
 
@@ -80,13 +84,14 @@ IMSI（15 桁の数字）ごとに、状態・取得先・認可ポリシーの�
 | 操作 | Lua の中ですること | 断る条件 |
 |---|---|---|
 | 登録 | `sub:` を書き、`subs` に足し、`cnt:src:{sourceId}` を 1 増やす | すでにいる |
-| 変更（取得先・ルール） | 取得先が変われば、前の数を 1 減らし新しい数を 1 増やす。`updated_at` を書く | いない、`terminated` |
-| 状態の変更 | `state`・`state_changed_at`・`updated_at` を書く（同じ状態なら何もしない） | いない、`terminated` から（戻しは reinstate だけ） |
-| 戻し（reinstate） | `terminated` を `inactive` にする | いない、`terminated` でない |
-| 削除 | `sub:` を消し、`subs` から外し、数を 1 減らす | いない、`active` |
+| 変更（取得先・ルール） | 取得先が変われば、前の数を 1 減らし新しい数を 1 増やす。`updated_at` を書く。その IMSI の高速再認証の文脈を消す | いない、`terminated` |
+| 状態の変更 | `state`・`state_changed_at`・`updated_at` を書き、高速再認証の文脈を消す（同じ状態なら何もせず、文脈も消さない） | いない、`terminated` から（戻しは reinstate だけ） |
+| 戻し（reinstate） | `terminated` を `inactive` にする。高速再認証の文脈を消す | いない、`terminated` でない |
+| 削除 | `sub:` を消し、`subs` から外し、数を 1 減らす。高速再認証の文脈を消す | いない、`active` |
 
 - 取得先が登録簿にあるかは、Lua の前に admin が確かめる（登録簿はファイルで、Valkey にない）。
 - 削除してもセッションと利用の集計は消さない（期限で消える）。
+- 高速再認証の文脈（§4.6）は、加入者を書き換えるのと同じ Lua の中で消す（`reauth:imsi:{imsi}` から今の再認証 ID を引き、`reauth:{再認証 ID}`・`reauth:imsi:{imsi}` を消し、`reauth:index` から外す）。止めた・ルールや取得先を変えた加入者が、手元の鍵だけで再認証できないようにするため（設計概要 §8.6）。変更（取得先・ルール）は、値が前と同じでも消す。登録では消さない（文脈がない）。
 
 ### 3.4 RADIUS クライアント `client:{ip}` と索引 `clients`
 
@@ -125,20 +130,26 @@ RADIUS クライアントは MVP ではエッジ（のトンネルの IP）だ�
 
 ### 4.1 EAP の会話 `eap:{traceId}`
 
-EAP の会話（Access-Request の往復）の間、状態とベクターから導いた値を持つ。キーのトレースID は、State 属性の値・ログの `trace_id`・取得先への `X-Trace-ID` に同じ値を使う（UUID。最初の Access-Request で作る）。
+EAP の会話（Access-Request の往復）の間、状態とベクターから導いた値（高速再認証では、文脈から取り出した値）を持つ。キーのトレースID は、State 属性の値・ログの `trace_id`・取得先への `X-Trace-ID` に同じ値を使う（UUID。最初の Access-Request で作る）。
 
 | 項目 | 内容 |
 |---|---|
-| `imsi` | IMSI（仮名などから永続 ID を求めている間は空） |
-| `identity` | 鍵の導出に使う端末の Identity（最後の AT_IDENTITY か EAP-Response/Identity。再同期でも使う） |
+| `imsi` | IMSI。永続 ID はその IMSI、仮名は鍵で戻した IMSI、高速再認証は文脈の IMSI。端末に ID を求めている間（`WAITING_IDENTITY`）は空 |
+| `identity` | 鍵の導出に使う端末の Identity（最後の AT_IDENTITY か EAP-Response/Identity。再同期でも使う）。端末が送ったままの値（realm つき）で、仮名で始めたときは仮名、再認証 ID で始めたときは再認証 ID（IMSI には置き換えない。RFC 4187 §7） |
 | `eap_type` | `23`（EAP-AKA）/ `50`（EAP-AKA'） |
-| `stage` | 状態機械の状態（`NEW`・`WAITING_IDENTITY`・`IDENTITY_RECEIVED`・`CHALLENGE_SENT`。D-09） |
-| `permanent_id_requested` | 永続 ID を求めたか |
+| `stage` | 状態機械の状態（`NEW`・`WAITING_IDENTITY`・`IDENTITY_RECEIVED`・`CHALLENGE_SENT`・`REAUTH_SENT`。D-09）。`REAUTH_SENT` は、高速再認証の要求（AKA-Reauthentication）を送って応答を待っている |
+| `permanent_id_requested` | AT_PERMANENT_ID_REQ で永続 ID を求めたか |
+| `fullauth_id_requested` | AT_FULLAUTH_ID_REQ で仮名か永続 ID を求めたか（再認証 ID を受けて、高速再認証をしないとき） |
+| `asked_identity`、`asked_imsi` | AKA-Identity で ID を求めるときに書く。`asked_identity` は、求める直前に端末が出していた Identity（送ったままの値）。`asked_imsi` は、それが期限を過ぎた仮名（`RADIUS_PSEUDONYM_MAX_AGE` に 0 以外を設定したとき）だった場合に、鍵で戻せた IMSI（そうでなければ空）。端末が求めに応じなかったときのログ（`EAP_CLIENT_ERROR` の `identity`・`imsi`。D-04）に出すだけで、判定と認証には使わない |
 | `source_id` | ベクターを取った取得先（再同期で同じ取得先に要求する） |
 | `tenant_id`、`rule_index` | ベクターを取る前の判定で使った刻印のテナントと、採ったルールの番号 |
 | `vlan_id`、`session_timeout` | 採ったルールの値（Access-Accept に付ける。0 なら付けない） |
 | `rand`、`autn`、`xres` | 取得先から受けた値（16 進） |
-| `k_aut`、`msk` | 導いた K_aut と MSK（16 進）。CK・IK（CK'・IK'）は書かない |
+| `k_aut`、`msk` | 導いた K_aut と MSK（16 進）。CK・IK（CK'・IK'）は書かない。高速再認証では `k_aut` は文脈の K_aut で、`msk` は空（MSK は応答を確かめた後に導き、そのまま Access-Accept に載せる） |
+| `next_reauth_id` | 端末に渡した次の再認証 ID の `@` より前（渡していなければ空）。認証が成功したら、この ID で文脈を置く（§4.6） |
+| `k_encr`、`reauth_key` | K_encr と、再認証の MSK の導出に使う鍵（EAP-AKA は MK、EAP-AKA' は K_re）。16 進。次の再認証 ID を渡したときと、高速再認証の間だけ持つ（渡していなければ空）。文脈に置く材料で、会話の間（60 秒まで）は `k_aut`・`msk` と同じく包まずに持つ |
+| `counter`、`nonce_s` | 進行中の高速再認証で送った AT_COUNTER の値と AT_NONCE_S（16 進）。応答の確かめと MSK の導出に使う |
+| `reauth_count`、`full_auth_at` | 進行中の高速再認証の、文脈から写した値（フル認証の後に済んだ再認証の回数、フル認証の時刻の Unix 秒）。成功したら、次の文脈に引き継ぐ |
 | `resync_count` | 再同期の回数（上限 1。設計概要 §7.3） |
 
 - 書くたびに期限を 60 秒に戻す。Access-Accept を返すとき、拒否するとき（判定・検証・再同期の上限など）は消す。それ以外は期限で消える。
@@ -177,7 +188,7 @@ Access-Accept のときに auth が作り、Class 属性に UUID を入れる。
 1 つの Accounting-Request につき 1 つの Lua（`internal/acct/store/record.go` の `accountScript`）で、次をまとめて原子的に行う（段階 2-4 の J2）。
 
 1. `last` と今回の種類で重複と順序の誤りを判定する（Start の重複、Stop の後の Stop、同じ累計の Interim は重複）。
-2. Class のセッションがあれば、その IMSI とテナントを読む。IMSI はセッション → `acct:seen` → User-Name の順、テナントは信頼する刻印 → `acct:seen` → セッション → `0` の順に決める。
+2. Class のセッションがあれば、その IMSI とテナントを読む。IMSI はセッション → `acct:seen` → User-Name の順、テナントは信頼する刻印 → `acct:seen` → セッション → `0` の順に決める。User-Name の IMSI は、acct が Lua を呼ぶ前に決めて渡す（永続 ID の形ならその IMSI、仮名なら鍵のファイルの鍵で戻した IMSI。再認証 ID などは読めないので空。D-10）。
 3. 今回の累計から前回の累計を引いて増分を出す（減っていれば今回の値をそのまま増分にする）。
 4. 重複でなく、IMSI と日が決まれば、利用の集計（§4.4）に足し込み、索引に足す。
 5. `acct:seen` の累計・種類・IMSI・テナントを書き、期限を 24 時間に戻す。
@@ -191,7 +202,8 @@ Access-Accept のときに auth が作り、Class 属性に UUID を入れる。
 
 | 項目 | 足す時 | 値 |
 |---|---|---|
-| `auth_ok` | auth の Access-Accept | 1 |
+| `auth_ok` | auth の Access-Accept（フル認証） | 1 |
+| `reauth_ok` | auth の Access-Accept（高速再認証） | 1 |
 | `sessions` | Accounting-Start（重複でないもの） | 1 |
 | `seconds` | Interim・Stop | Acct-Session-Time の増分 |
 | `in_octets`、`out_octets` | Interim・Stop | 受信・送信のオクテット（Gigawords を合わせた値）の増分 |
@@ -200,7 +212,8 @@ Access-Accept のときに auth が作り、Class 属性に UUID を入れる。
 - テナントの分からない Accounting はテナント `0` で数える。
 - 集計のキーと索引の期限は、その日の始まりから 8 日（7 日分を取り出せるように 1 日余裕を持たせる）。
 - 索引は `{tenantId}:{imsi}` の Sorted Set（スコア 0）で、管理API の `GET /usage` が辞書順のページ送りに使う。
-- auth の `auth_ok` は `MULTI` で `HINCRBY`・`EXPIREAT`・`ZADD` を行う。acct の足し込みは §4.3 の Lua の中で行う。
+- auth の `auth_ok`・`reauth_ok` は `MULTI` で `HINCRBY`・`EXPIREAT`・`ZADD` を行う。acct の足し込みは §4.3 の Lua の中で行う。
+- `auth_ok` はフル認証の成功だけを数える（課金レコードの「認証の成功」。仮名で始めたフル認証も入る）。高速再認証の成功は `reauth_ok` に別に数え、管理API の `/usage` の `reauthOk` に出す（設計概要 §10.2）。高速再認証をしたことのない日・IMSI のキーには `reauth_ok` の項目がなく、0 として読む。
 
 ### 4.5 遮断器の状態 `stat:sources`
 
@@ -211,6 +224,55 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 ```
 
 `reportedAt` が古ければ、auth が止まっているか Valkey に書けていない（運用ガイドの 3 章）。
+
+### 4.6 高速再認証の文脈 `reauth:{再認証 ID}`・`reauth:imsi:{imsi}` と索引 `reauth:index`
+
+フル認証（と高速再認証）の成功のときに、端末に渡した次の再認証 ID で auth が置く。次の認証が再認証 ID で始まったら、auth が取り出して（消して）使う（設計概要 §8.6、D-09）。再認証 ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `reauth`・`both`。既定は `none`）のときだけ作られる。
+
+| キー | 中身 |
+|---|---|
+| `reauth:{再認証 ID}` | 文脈（Hash）。キーの再認証 ID は `@` より前の 23 文字（先頭の 1 文字は EAP-AKA が `4`、EAP-AKA' が `8`。残りは乱数 16 オクテットの base64url 22 文字） |
+| `reauth:imsi:{imsi}` | その IMSI の今の再認証 ID（String）。文脈は IMSI ごとに 1 つで、IMSI から文脈を消すのに使う |
+| `reauth:index` | 文脈のある IMSI の Sorted Set（スコアは文脈の期限の時刻の Unix 秒）。管理API の `/status` の `reauthContextCount` に使う |
+
+`reauth:{再認証 ID}` の項目:
+
+| 項目 | 内容 |
+|---|---|
+| `imsi` | IMSI |
+| `eap_type` | `23`（EAP-AKA）/ `50`（EAP-AKA'）。再認証 ID の先頭の文字の方式と違えば、高速再認証をしない |
+| `keys` | 包んだ鍵（base64。下の「鍵の包み方」） |
+| `counter` | 次の高速再認証で送る AT_COUNTER の値（フル認証の後は 1。成功のたびに 1 増える） |
+| `count` | フル認証の後に済んだ高速再認証の回数（上限 `RADIUS_REAUTH_MAX_COUNT`。既定 32） |
+| `tenant_id`、`rule_index` | フル認証のときの刻印のテナントと、採ったルールの番号。高速再認証のときの値と違えば、フル認証にする |
+| `full_auth_at` | フル認証の時刻（Unix 秒）。期限の起点で、高速再認証を重ねても変わらない |
+
+鍵の包み方（`internal/pseudonym` の `SealSecret`・`OpenSecret`）:
+
+- 包むのは、再認証の MSK の導出に使う鍵（EAP-AKA は MK 20 オクテット、EAP-AKA' は K_re 32 オクテット）‖ K_encr 16 オクテット ‖ K_aut（EAP-AKA は 16、EAP-AKA' は 32 オクテット）をつないだもの。Ki・OPc ではなく、1 回のフル認証から導いた期限つきの鍵である。
+- 包む鍵は、仮名の鍵のファイルの鍵（発行に使う、最後の行の鍵）から HKDF-SHA256 で導いた AES-256-GCM の鍵（仮名の鍵そのものは使わない）。付け足しのデータは `{再認証 ID}|{IMSI}` で、別の再認証 ID や IMSI の文脈に写しても開けない。
+- `keys` の値は、鍵の印 1 オクテット ‖ ノンス 12 オクテット ‖ 暗号文とタグ、を base64（パディングなし）にしたもの。開けるときは、鍵の印に当たる鍵をファイルから選ぶ（鍵を入れ替えても、古い鍵の行が残っていれば開ける）。
+- 鍵のファイルは Valkey のバックアップとは別に保管するので、Valkey のバックアップだけでは文脈の鍵を取り出せない。鍵のファイルがなければ、auth は文脈を置かない（再認証 ID を渡す設定で鍵のファイルがなければ、auth は起動しない）。
+
+期限:
+
+- `reauth:{再認証 ID}` と `reauth:imsi:{imsi}` の期限は、フル認証の時刻 ＋ `RADIUS_REAUTH_MAX_AGE`（既定 24 時間。2026-12-06 に実機での確かめの後に、この値のままと決めた。設計概要 §17.1 の PR16）までの残りの秒。高速再認証を重ねても延びない。残りが 1 秒に満たなければ置かない（auth は Access-Accept を返すが、`REAUTH_ISSUED` は出さない）。
+- `reauth:index` に期限はない。メンバーは、文脈を取り出す・消すときに外す。期限で消えた文脈のメンバーは、admin が `/status` で数える前に `ZREMRANGEBYSCORE` で外す。
+
+操作はどれも 1 つの Lua で原子的に行う（`internal/reauth/reauth.go`）。
+
+| 操作 | だれが・いつ | Lua の中ですること |
+|---|---|---|
+| 置く | auth。次の再認証 ID を渡した認証が成功し、Access-Accept を返すとき | その IMSI の前の文脈（別の再認証 ID）があれば消す。`reauth:{再認証 ID}` を書いて期限を付け、`reauth:imsi:{imsi}` に再認証 ID を期限つきで書き、`reauth:index` に IMSI を期限のスコアで足す |
+| 取り出す | auth。再認証 ID で認証が始まったとき | `reauth:{再認証 ID}` を読んで消す（1 回で使い切り）。`reauth:imsi:{imsi}` がその再認証 ID を指していれば、それも消して `reauth:index` から外す。なければ空を返す |
+| 消す | admin（`DELETE /subscribers/{imsi}/reauth`）と、ノードの上のコマンド `aka-radius reauth clear`（同じ `Store.DeleteByIMSI`） | `reauth:imsi:{imsi}` から再認証 ID を引き、両方のキーを消して `reauth:index` から外す |
+| 加入者の変更の中で消す | admin。加入者の変更・状態の変更・戻し・削除（§3.3） | 加入者の Lua の終わりに、上の「消す」と同じことをする |
+
+- 取り出した後に、包んだ鍵を開けない・項目の形が違うと分かったときも、文脈は消えたままである（auth はフル認証にする。D-06）。
+- 取り出した文脈で高速再認証が成功すると、次の再認証 ID で新しい文脈を置く（`counter`・`count` を 1 増やし、`full_auth_at` はそのまま）。回数の上限に達する回には次の再認証 ID を渡さないので、文脈は残らない。失敗・拒否・フル認証への切り替えでは、文脈は消えたままで、次のフル認証の成功で新しく置く。
+- 置けなくても Access-Accept は返す（次の認証はフル認証になる）。
+- 再認証 ID を渡さない設定に切り替えると、auth は発行済みの再認証 ID を受けても文脈を取り出さない。残っている文脈は期限で消える。
+- エッジの IP や台数は、キーにも項目にも入れない（フル認証と高速再認証が別のエッジを通ってもよい）。
 
 ## 5. メモリーの見積もり
 
@@ -223,17 +285,19 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | `sess:` と索引 | 20,000 件 | 約 10〜20 MB |
 | `acct:seen:` | 24 時間に始まったセッションの数 | 数十 MB |
 | `eap:` | ピーク 50 TPS × 数秒 | 1 MB 未満 |
+| `reauth:` と索引 | `RADIUS_REAUTH_MAX_AGE`（既定 24 時間）の間にフル認証をした IMSI の数（多くて加入者の数）。再認証 ID を渡す設定のときだけ | **未計測**。1 件は Hash（8 項目。`keys` は 108〜146 文字）＋ String ＋ 索引のメンバーで、0.5〜0.7 KB とみると 20 万件で 100〜140 MB（机上の概算） |
 | `audit` | 10,000 件 | 数 MB |
 
+- 高速再認証の文脈の分は測っていない（上の表の値は項目の長さからの概算）。規模の試験（段階 6）は高速再認証を足す前に行ったので、再認証 ID を渡す設定にするときは、`used_memory` を確かめてからにする。
 - 合計で 1 GB（`maxmemory`）に収まる見込み。`noeviction` なので、あふれると書き込みが誤りになり、auth は拒否、acct は Accounting-Response を返さない（D-06）。`INFO memory` の `used_memory` を監視する。
 
 ## 6. コンテナごとの使い方
 
 | コンテナ | 主な操作 |
 |---|---|
-| auth | `client:` の `HGET`（共有シークレットと刻印の印）、`sub:` の `HGETALL`（判定と Accept の前の再確認）、`eap:` の読み書き、Accept で `sess:`・索引・`usage:` を書く、`stat:sources` を書く、登録簿の読み直しで `cnt:src:` を読む |
-| acct | `client:` の `HGET`、Accounting ごとに `accountScript`（`acct:seen:`・`sess:`・索引・`usage:`）、1 時間ごとに索引の掃除と `stat:sessions` |
-| admin | 加入者の Lua と読み出し、`sess:`・索引・`usage:`・`clients`・`client:`・`stat:sources`・`stat:sessions`・`cnt:src:` の読み出し、`audit` の読み書き |
+| auth | `client:` の `HGET`（共有シークレットと刻印の印）、`sub:` の `HGETALL`（判定と Accept の前の再確認）、`eap:` の読み書き、Accept で `sess:`・索引・`usage:` を書く、再認証 ID で始まった認証で `reauth:` を取り出す、次の再認証 ID を渡した認証の Accept で `reauth:` を置く、`stat:sources` を書く、登録簿の読み直しで `cnt:src:` を読む |
+| acct | `client:` の `HGET`、Accounting ごとに `accountScript`（`acct:seen:`・`sess:`・索引・`usage:`）、1 時間ごとに索引の掃除と `stat:sessions`。User-Name の仮名は鍵のファイルで IMSI に戻すので、そのために Valkey は引かない。`reauth:` は使わない |
+| admin | 加入者の Lua（その中で `reauth:` を消す）と読み出し、`sess:`・索引・`usage:`・`clients`・`client:`・`stat:sources`・`stat:sessions`・`cnt:src:` の読み出し、`reauth:` を消す口、`reauth:index` の掃除と数、`audit` の読み書き。admin は鍵のファイルを読まない（文脈の鍵は開けない） |
 | コマンド | `client` が `client:`・`clients` の Lua と `audit`。`admin-cert create` が `audit` |
 
 - 接続はプロセスごとの go-redis の接続プール（auth・acct は接続 3 秒・コマンド 2 秒のタイムアウト、プール 10）。Valkey に届かないときの動きは D-06。
@@ -270,3 +334,4 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | r26 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 3（Go 1.27.2 への更新とイメージの版の固定）の反映: 接続方式の Valkey コンテナのイメージを `valkey/valkey:9.0` → `valkey/valkey:9.1.2` に |
 | r27 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: MVP の作りに合わせて全面的に書き直した。キーの一覧を設計概要 §6.1 とコードに合わせ（`sub:` を状態・取得先・ルールに、`policy:`・`idx:user:`・`idx:client:`・`seq:client`・`audit:prov` をなくし、`subs`・`cnt:src:`・`clients`・`idx:sess:imsi:`・`idx:sess:tenant:`・`stat:sessions`・`stat:sources`・`usage:`・`usage:idx:`・`audit` を足した）、キーごとに書く・読むコンテナと原子性（Lua・MULTI）を書いた。`acct:seen:` を NAS ごとの Hash（前回の累計を持つ）に、`eap:` に取得先・テナント・ルール・Identity の項目を、`sess:` にテナントと累計を足した。Valkey の `maxmemory` を 1 GB にし、メモリーの見積もりを書いた。Go の構造体の写しと、Admin TUI・Provisioning API・Vector Gateway のアクセスの流れを削った |
 | r28 | 2026-11-18 | MVP セットの段階 6-5 の Accounting のセッションの作り直し（aka-mvpset の確認事項 C6-4。受入試験の予行で、PMKSA のキャッシュのつなぎ直しのように Access-Accept を経ない Accounting が `ACCT_SESSION_NOT_FOUND`（WARN）を出し続けたため）の反映: §4.2 にセッションの作り直し（Start・Interim で、Class のセッションがなく IMSI が分かるとき。`imsi`・`tenant_id`・`start_time` の書く時）、§4.3 の手順 6 |
+| r29 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §2 のキーの一覧に `reauth:{再認証 ID}`・`reauth:imsi:{imsi}`・`reauth:index` を足し、仮名は Valkey に持たない（対応表なし）ことを書いた。§4.6 を新設（文脈の項目、鍵の包み方、期限、置く・取り出す・消すの Lua）。§3.3 の加入者の Lua に、変更・状態の変更・戻し・削除で文脈を消すことを足した。§4.1 の `eap:` に `fullauth_id_requested`・`next_reauth_id`・`k_encr`・`reauth_key`・`counter`・`nonce_s`・`reauth_count`・`full_auth_at` と状態 `REAUTH_SENT` を足し、`imsi`・`identity` の説明を改めた。§4.4 の利用の集計に `reauth_ok` を足し、`auth_ok` はフル認証だけとした。§4.3 に User-Name の仮名を鍵で戻すこと、§5 のメモリーの見積もりに文脈の分（未計測の概算）、§1・§6 に関わる記述を足した。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR15・PR16・PR17）を反映した: §4.1 の `eap:{traceId}` に `asked_identity`・`asked_imsi`（`EAP_CLIENT_ERROR` のログ用）を足し、§4.6 の既定の注記を決めた形に |

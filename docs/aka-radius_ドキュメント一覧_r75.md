@@ -1,8 +1,8 @@
-# aka-radius ドキュメント一覧 (r74)
+# aka-radius ドキュメント一覧 (r75)
 
 **作成日:** 2025-12-30
-**最終更新:** 2026-11-18
-**ステータス:** MVP セットの段階 2 の終わり（2-6 で改版）
+**最終更新:** 2026-12-06
+**ステータス:** MVP セットの段階 2 の終わり（2-6 で改版）。その後の変更（仮名と高速再認証など）は改訂履歴
 
 > **版数の書き方:** 他の文書を参照するときは、文書の ID と名前だけを書き、版数を書かない（今の版はこの一覧で分かる）。各文書の改訂履歴の記述は、当時の版を書く（記録のため、後から書き換えない）。
 
@@ -14,9 +14,9 @@
 
 | 文書 | 内容 |
 |------|------|
-| [設計概要](design-overview.md) | MVP のための改修の決定事項（1〜13）と、段階 2（2-1〜2-6）で決めたことの記録 |
-| [運用ガイド](operation-guide.md) | 導入、aka-vecgen とのつなぎ方、RADIUS クライアント、管理API と aka-provisioner、加入者と認可、証明書、公開範囲、ログと監査ログ、バックアップと戻し、更新、障害時の確かめ |
-| [管理API の OpenAPI](openapi/admin-api.yaml) | 管理API 2.0.0（`/admin/v2`）の口と項目の正本 |
+| [設計概要](design-overview.md) | MVP のための改修の決定事項（1〜13）と、段階 2（2-1〜2-6）で決めたこと、その後に足した仮名と高速再認証（§8.5・§8.6）で決めたことの記録 |
+| [運用ガイド](operation-guide.md) | 導入、aka-vecgen とのつなぎ方、RADIUS クライアント、管理API と aka-provisioner、加入者と認可、証明書、公開範囲、ログと監査ログ、バックアップと戻し、更新、障害時の確かめ、仮名と高速再認証（13 章。設定、鍵のファイルの作り方・入れ替え・保管、止め方、ログの見方） |
+| [管理API の OpenAPI](openapi/admin-api.yaml) | 管理API 2.1.0（`/admin/v2`）の口と項目の正本 |
 | [README](../README.md) | 起動手順、環境変数、取得先の登録簿、コマンドの一覧 |
 
 ---
@@ -25,14 +25,14 @@
 
 | No. | ドキュメント名 | 版数 | 最終更新 | 内容 |
 |-----|---------------|------|---------|------|
-| D-01 | aka-radius 設計仕様書 | r26 | 2026-10-29 | MVP セットでの位置づけ、コンテナと口、パッケージの地図、外部依存、データと配置の要約、文書の地図 |
-| D-02 | Valkey データ設計仕様書 | r28 | 2026-11-18 | キーの一覧（加入者と索引、RADIUS クライアント、EAP の会話、セッションと索引、Accounting の重複の判定、利用の集計、遮断器とセッションの数の報告、監査ログ）、Lua による原子的な更新、Valkey の設定、メモリーの見積もり |
-| D-04 | ログ仕様設計書 | r41 | 2026-11-18 | 共通の項目、`event_id` の一覧（auth・acct・admin・コマンド。コードと照合）、IMSI のマスク、出さないもの、ログの経路（Fluent Bit）、監査ログの形 |
-| D-06 | エラーハンドリング詳細設計書 | r23 | 2026-11-18 | auth・acct・admin・コマンドの誤りの扱い、管理API の ProblemDetails と `cause`、取得先の遮断器、要求の期限と同時処理の上限、起動と読み直しの誤り |
-| D-08 | インフラ設定・運用設計書 | r31 | 2026-11-16 | コンテナ・ネットワーク・ボリューム・マウント・secrets・healthcheck、公開先、Valkey と Fluent Bit の設定、ログの置き場所、取得先の証明書の置き場所、バックアップ |
-| D-09 | Auth Server詳細設計書 | r26 | 2026-10-29 | 認証の流れ、EAP の状態機械（D-03 から取り込んだ）、ベクターを取る前の判定と認可、テナントの刻印、取得先の登録簿とクライアント（D-12 から取り込んだ）、重複応答のキャッシュ、セッションと利用の集計 |
-| D-10 | Acct Server詳細設計書 | r20 | 2026-11-18 | Accounting の処理（1 つの Lua による重複の判定・増分・利用の集計・セッションの更新）、テナントと IMSI の決め方、Gigawords と Event-Timestamp、セッションの索引の掃除 |
-| D-13 | 管理API 詳細設計書 | r10 | 2026-10-29 | 管理API 2.0.0 の方針・認証（mTLS とピンのファイル）・ヘッダー・エラー・状態の規則・ページ送り・監査ログ（口の詳細は OpenAPI）。Provisioning API 詳細設計書から改題 |
+| D-01 | aka-radius 設計仕様書 | r27 | 2026-12-06 | MVP セットでの位置づけ、コンテナと口、処理の要点（フル認証、仮名、高速再認証）、パッケージの地図、外部依存、データと配置の要約、文書の地図 |
+| D-02 | Valkey データ設計仕様書 | r29 | 2026-12-06 | キーの一覧（加入者と索引、RADIUS クライアント、EAP の会話、セッションと索引、高速再認証の文脈と索引、Accounting の重複の判定、利用の集計、遮断器とセッションの数の報告、監査ログ）、Lua による原子的な更新、Valkey の設定、メモリーの見積もり |
+| D-04 | ログ仕様設計書 | r42 | 2026-12-06 | 共通の項目、`event_id` の一覧（auth・acct・admin・コマンド。コードと照合。仮名・高速再認証・仮名の鍵のファイルを含む）、IMSI のマスク、出さないもの、ログの経路（Fluent Bit）、監査ログの形 |
+| D-06 | エラーハンドリング詳細設計書 | r24 | 2026-12-06 | auth・acct・admin・コマンドの誤りの扱い、仮名と高速再認証の異常（読めない仮名、使えない再認証 ID、応答の誤り、鍵のファイル）、管理API の ProblemDetails と `cause`、取得先の遮断器、要求の期限と同時処理の上限、起動と読み直しの誤り |
+| D-08 | インフラ設定・運用設計書 | r32 | 2026-12-06 | コンテナ・ネットワーク・ボリューム・マウント・secrets・healthcheck、公開先、Valkey と Fluent Bit の設定、ログの置き場所、取得先の証明書と仮名の鍵のファイルの置き場所、バックアップ |
+| D-09 | Auth Server詳細設計書 | r27 | 2026-12-06 | 認証の流れ、EAP の状態機械（D-03 から取り込んだ）、ID の要求（AKA-Identity）、仮名、高速再認証、ベクターを取る前の判定と認可、テナントの刻印、取得先の登録簿とクライアント（D-12 から取り込んだ）、重複応答のキャッシュ、セッションと利用の集計 |
+| D-10 | Acct Server詳細設計書 | r21 | 2026-12-06 | Accounting の処理（1 つの Lua による重複の判定・増分・利用の集計・セッションの更新）、テナントと IMSI の決め方（User-Name の仮名を鍵で IMSI に戻すことを含む）、Gigawords と Event-Timestamp、セッションの索引の掃除 |
+| D-13 | 管理API 詳細設計書 | r11 | 2026-12-06 | 管理API 2.1.0 の方針・認証（mTLS とピンのファイル）・ヘッダー・エラー・状態の規則・高速再認証の文脈を消す口・ページ送り・監査ログ・版と互換（口の詳細は OpenAPI）。Provisioning API 詳細設計書から改題 |
 
 ### 2.1 コードと設計ドキュメントの対応
 
@@ -41,7 +41,7 @@
 | `auth`（`internal/auth`、`internal/radiussrv`） | **D-09**、D-02、D-04、D-06 |
 | `acct`（`internal/acct`、`internal/radiussrv`） | **D-10**、D-02、D-04、D-06 |
 | `admin`（`internal/admin`）とコマンド（`cmd/aka-radius`） | **D-13**、D-02、D-04、D-06、運用ガイド |
-| 共有のパッケージ（`internal/subscriber`・`sessions`・`usage`・`clients`・`audit`・`health`・`envconf`・`logging`・`valkey`） | D-01（パッケージの地図）、D-02、E-02 |
+| 共有のパッケージ（`internal/subscriber`・`sessions`・`usage`・`pseudonym`・`reauth`・`clients`・`audit`・`health`・`envconf`・`logging`・`valkey`） | D-01（パッケージの地図）、D-02、E-02（`pseudonym`・`reauth` の作りは D-09） |
 | 配置（`deployments/`、`configs/`、`Dockerfile`） | **D-08**、運用ガイド |
 
 ---
@@ -51,7 +51,7 @@
 | No. | ドキュメント名 | 版数 | 最終更新 | 内容 |
 |-----|---------------|------|---------|------|
 | E-01 | 開発環境セットアップガイド | r14 | 2026-11-12 | Go と Docker、`make` のターゲット、手元の compose で試すときの注意、結合試験の Valkey、mockgen と golangci-lint |
-| E-02 | コーディング規約（簡易版） | r8 | 2026-10-29 | 命名、パッケージの構成と依存の向き、誤りの扱い、ログ（`log/slog` と `event_id`） |
+| E-02 | コーディング規約（簡易版） | r9 | 2026-12-06 | 命名、パッケージの構成と依存の向き、誤りの扱い、ログ（`log/slog` と `event_id`） |
 
 ---
 
@@ -59,7 +59,7 @@
 
 | No. | ドキュメント名 | 版数 | 最終更新 | 内容 |
 |-----|---------------|------|---------|------|
-| T-01 | テスト戦略書 | r8 | 2026-10-29 | 単体・結合（本物の Valkey、偽の取得先、本物の UDP）・CI・検証機の通し（aka-mvpset の `verify/stage2/`）・E2E と規模の試験（aka-mvpset）の分担 |
+| T-01 | テスト戦略書 | r9 | 2026-12-06 | 単体・結合（本物の Valkey、偽の取得先、本物の UDP）・CI・検証機の通し（aka-mvpset の `verify/stage2/`）・仮名と高速再認証の手元の通し（aka-mvpset の `verify/reauth/`）・E2E と規模の試験（aka-mvpset）の分担 |
 
 ---
 
@@ -69,7 +69,7 @@
 
 | No. | ドキュメント名 | 版数 | 最終更新 | 内容 |
 |-----|---------------|------|---------|------|
-| O-05 | ログ解析ガイド | r29 | 2026-11-18 | lnav の使い方、症状ごとの調べ方、トレースID で auth と aka-vecgen をたどる（`event_id` の意味は D-04） |
+| O-05 | ログ解析ガイド | r30 | 2026-12-06 | lnav の使い方、症状ごとの調べ方、仮名と高速再認証の認証の追い方、トレースID で auth と aka-vecgen をたどる（`event_id` の意味は D-04） |
 
 ---
 
@@ -94,7 +94,7 @@ MVP セットの段階 2-6 で廃止し、ファイルを消した。最後の�
 | D-07 | [Admin TUI詳細設計書【後半】](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/D-07_Admin_TUI詳細設計書_後半_r15.md) | r15 | 2026-10-29 | 同上 |
 | D-11 | [Vector API詳細設計書](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/D-11_Vector_API詳細設計書_r16.md) | r16 | 2026-10-29 | vector-api を廃止した（鍵とベクターの生成は取得先。MVP では [aka-vecgen](https://github.com/oyaguma3/aka-vecgen)） |
 | D-12 | [Vector Gateway詳細設計書](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/D-12_Vector_Gateway_詳細設計書_r12.md) | r12 | 2026-10-29 | auth に取り込んだ。取得先の登録簿とクライアントは D-09、証明書の置き場所は D-08 |
-| D-13 の OpenAPI | [Provisioning API（`provisioning-api.yaml`）](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/openapi/provisioning-api.yaml) | 0.4.0 | 2026-10-29 | 管理API 2.0.0（[`admin-api.yaml`](openapi/admin-api.yaml)）と D-13。互換は持たない |
+| D-13 の OpenAPI | [Provisioning API（`provisioning-api.yaml`）](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/openapi/provisioning-api.yaml) | 0.4.0 | 2026-10-29 | 管理API（[`admin-api.yaml`](openapi/admin-api.yaml)。2.0.0 で置き換えた。今は 2.1.0）と D-13。互換は持たない |
 | E-03 | [共通ライブラリ(pkg)設計書](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/E-03_共通ライブラリ_pkg_設計書_r18.md) | r18 | 2026-10-29 | `pkg/` は `internal/` の共有のパッケージになった。地図は D-01、使い方は D-09・D-10・E-02 |
 | O-01 | [操作ガイド](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/O-01_操作ガイド_r9.md) | r9 | 2026-10-29 | 運用ガイドの 4〜6 章 |
 | O-02 | [ポリシー設定ガイド](https://github.com/oyaguma3/eapaka-radius-server-poc/blob/1f8aad11c9dcaee783689fd9c78e4f419fee672f/docs/O-02_ポリシー設定ガイド_r5.md) | r5 | 2026-10-29 | 運用ガイドの 6 章 |
@@ -202,3 +202,4 @@ MVP セットの段階 2-6 で廃止し、ファイルを消した。最後の�
 | r72 | 2026-11-12 | MVP セットの段階 5 の Go 1.27.4 への更新（GO-2026-6859 の修正）に伴う版数更新: E-01(r13→r14) |
 | r73 | 2026-11-16 | MVP セットの段階 6 の規模の試験で見つけた `scripts/backup-valkey.sh` の誤り（aka-mvpset の確認事項 B6-1）の直しに伴う版数更新: D-08(r30→r31) |
 | r74 | 2026-11-18 | MVP セットの段階 6-5 の Accounting のセッションの作り直し（aka-mvpset の確認事項 C6-4。Class のセッションがない Start・Interim で、IMSI が分かれば作り直して `ACCT_SESSION_RESUMED`）に伴う版数更新: D-02(r27→r28)、D-04(r40→r41)、D-06(r22→r23)、D-10(r19→r20)、O-05(r28→r29) |
+| r75 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」。管理API 2.1.0）の反映に伴う版数更新: D-01(r26→r27)、D-02(r28→r29)、D-04(r41→r42)、D-06(r23→r24)、D-08(r31→r32)、D-09(r26→r27)、D-10(r20→r21)、D-13(r10→r11)、E-02(r8→r9)、O-05(r29→r30)、T-01(r8→r9)。§1 の運用ガイドの行に 13 章を、OpenAPI の行と D-13 の行の管理API の版を 2.1.0 に、§2.1 の共有のパッケージに `pseudonym`・`reauth` を足した。README・設計概要・運用ガイドの本書へのリンクも更新 |
