@@ -140,6 +140,7 @@ EAP の会話（Access-Request の往復）の間、状態とベクターから�
 | `stage` | 状態機械の状態（`NEW`・`WAITING_IDENTITY`・`IDENTITY_RECEIVED`・`CHALLENGE_SENT`・`REAUTH_SENT`。D-09）。`REAUTH_SENT` は、高速再認証の要求（AKA-Reauthentication）を送って応答を待っている |
 | `permanent_id_requested` | AT_PERMANENT_ID_REQ で永続 ID を求めたか |
 | `fullauth_id_requested` | AT_FULLAUTH_ID_REQ で仮名か永続 ID を求めたか（再認証 ID を受けて、高速再認証をしないとき） |
+| `asked_identity`、`asked_imsi` | AKA-Identity で ID を求めるときに書く。`asked_identity` は、求める直前に端末が出していた Identity（送ったままの値）。`asked_imsi` は、それが期限を過ぎた仮名（`RADIUS_PSEUDONYM_MAX_AGE` に 0 以外を設定したとき）だった場合に、鍵で戻せた IMSI（そうでなければ空）。端末が求めに応じなかったときのログ（`EAP_CLIENT_ERROR` の `identity`・`imsi`。D-04）に出すだけで、判定と認証には使わない |
 | `source_id` | ベクターを取った取得先（再同期で同じ取得先に要求する） |
 | `tenant_id`、`rule_index` | ベクターを取る前の判定で使った刻印のテナントと、採ったルールの番号 |
 | `vlan_id`、`session_timeout` | 採ったルールの値（Access-Accept に付ける。0 なら付けない） |
@@ -226,7 +227,7 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 
 ### 4.6 高速再認証の文脈 `reauth:{再認証 ID}`・`reauth:imsi:{imsi}` と索引 `reauth:index`
 
-フル認証（と高速再認証）の成功のときに、端末に渡した次の再認証 ID で auth が置く。次の認証が再認証 ID で始まったら、auth が取り出して（消して）使う（設計概要 §8.6、D-09）。再認証 ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `reauth`・`both`。今の既定は `none` で、実機での確かめの後に改めて決める）のときだけ作られる。
+フル認証（と高速再認証）の成功のときに、端末に渡した次の再認証 ID で auth が置く。次の認証が再認証 ID で始まったら、auth が取り出して（消して）使う（設計概要 §8.6、D-09）。再認証 ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `reauth`・`both`。既定は `none`）のときだけ作られる。
 
 | キー | 中身 |
 |---|---|
@@ -242,7 +243,7 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | `eap_type` | `23`（EAP-AKA）/ `50`（EAP-AKA'）。再認証 ID の先頭の文字の方式と違えば、高速再認証をしない |
 | `keys` | 包んだ鍵（base64。下の「鍵の包み方」） |
 | `counter` | 次の高速再認証で送る AT_COUNTER の値（フル認証の後は 1。成功のたびに 1 増える） |
-| `count` | フル認証の後に済んだ高速再認証の回数（上限 `RADIUS_REAUTH_MAX_COUNT`。今の既定 32） |
+| `count` | フル認証の後に済んだ高速再認証の回数（上限 `RADIUS_REAUTH_MAX_COUNT`。既定 32） |
 | `tenant_id`、`rule_index` | フル認証のときの刻印のテナントと、採ったルールの番号。高速再認証のときの値と違えば、フル認証にする |
 | `full_auth_at` | フル認証の時刻（Unix 秒）。期限の起点で、高速再認証を重ねても変わらない |
 
@@ -255,7 +256,7 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 
 期限:
 
-- `reauth:{再認証 ID}` と `reauth:imsi:{imsi}` の期限は、フル認証の時刻 ＋ `RADIUS_REAUTH_MAX_AGE`（今の既定 24 時間。実機での確かめの後に改めて決める）までの残りの秒。高速再認証を重ねても延びない。残りが 1 秒に満たなければ置かない（auth は Access-Accept を返すが、`REAUTH_ISSUED` は出さない）。
+- `reauth:{再認証 ID}` と `reauth:imsi:{imsi}` の期限は、フル認証の時刻 ＋ `RADIUS_REAUTH_MAX_AGE`（既定 24 時間。2026-12-06 に実機での確かめの後に、この値のままと決めた。設計概要 §17.1 の PR16）までの残りの秒。高速再認証を重ねても延びない。残りが 1 秒に満たなければ置かない（auth は Access-Accept を返すが、`REAUTH_ISSUED` は出さない）。
 - `reauth:index` に期限はない。メンバーは、文脈を取り出す・消すときに外す。期限で消えた文脈のメンバーは、admin が `/status` で数える前に `ZREMRANGEBYSCORE` で外す。
 
 操作はどれも 1 つの Lua で原子的に行う（`internal/reauth/reauth.go`）。
@@ -284,7 +285,7 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | `sess:` と索引 | 20,000 件 | 約 10〜20 MB |
 | `acct:seen:` | 24 時間に始まったセッションの数 | 数十 MB |
 | `eap:` | ピーク 50 TPS × 数秒 | 1 MB 未満 |
-| `reauth:` と索引 | `RADIUS_REAUTH_MAX_AGE`（今の既定 24 時間）の間にフル認証をした IMSI の数（多くて加入者の数）。再認証 ID を渡す設定のときだけ | **未計測**。1 件は Hash（8 項目。`keys` は 108〜146 文字）＋ String ＋ 索引のメンバーで、0.5〜0.7 KB とみると 20 万件で 100〜140 MB（机上の概算） |
+| `reauth:` と索引 | `RADIUS_REAUTH_MAX_AGE`（既定 24 時間）の間にフル認証をした IMSI の数（多くて加入者の数）。再認証 ID を渡す設定のときだけ | **未計測**。1 件は Hash（8 項目。`keys` は 108〜146 文字）＋ String ＋ 索引のメンバーで、0.5〜0.7 KB とみると 20 万件で 100〜140 MB（机上の概算） |
 | `audit` | 10,000 件 | 数 MB |
 
 - 高速再認証の文脈の分は測っていない（上の表の値は項目の長さからの概算）。規模の試験（段階 6）は高速再認証を足す前に行ったので、再認証 ID を渡す設定にするときは、`used_memory` を確かめてからにする。
@@ -333,4 +334,4 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | r26 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 3（Go 1.27.2 への更新とイメージの版の固定）の反映: 接続方式の Valkey コンテナのイメージを `valkey/valkey:9.0` → `valkey/valkey:9.1.2` に |
 | r27 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: MVP の作りに合わせて全面的に書き直した。キーの一覧を設計概要 §6.1 とコードに合わせ（`sub:` を状態・取得先・ルールに、`policy:`・`idx:user:`・`idx:client:`・`seq:client`・`audit:prov` をなくし、`subs`・`cnt:src:`・`clients`・`idx:sess:imsi:`・`idx:sess:tenant:`・`stat:sessions`・`stat:sources`・`usage:`・`usage:idx:`・`audit` を足した）、キーごとに書く・読むコンテナと原子性（Lua・MULTI）を書いた。`acct:seen:` を NAS ごとの Hash（前回の累計を持つ）に、`eap:` に取得先・テナント・ルール・Identity の項目を、`sess:` にテナントと累計を足した。Valkey の `maxmemory` を 1 GB にし、メモリーの見積もりを書いた。Go の構造体の写しと、Admin TUI・Provisioning API・Vector Gateway のアクセスの流れを削った |
 | r28 | 2026-11-18 | MVP セットの段階 6-5 の Accounting のセッションの作り直し（aka-mvpset の確認事項 C6-4。受入試験の予行で、PMKSA のキャッシュのつなぎ直しのように Access-Accept を経ない Accounting が `ACCT_SESSION_NOT_FOUND`（WARN）を出し続けたため）の反映: §4.2 にセッションの作り直し（Start・Interim で、Class のセッションがなく IMSI が分かるとき。`imsi`・`tenant_id`・`start_time` の書く時）、§4.3 の手順 6 |
-| r29 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §2 のキーの一覧に `reauth:{再認証 ID}`・`reauth:imsi:{imsi}`・`reauth:index` を足し、仮名は Valkey に持たない（対応表なし）ことを書いた。§4.6 を新設（文脈の項目、鍵の包み方、期限、置く・取り出す・消すの Lua）。§3.3 の加入者の Lua に、変更・状態の変更・戻し・削除で文脈を消すことを足した。§4.1 の `eap:` に `fullauth_id_requested`・`next_reauth_id`・`k_encr`・`reauth_key`・`counter`・`nonce_s`・`reauth_count`・`full_auth_at` と状態 `REAUTH_SENT` を足し、`imsi`・`identity` の説明を改めた。§4.4 の利用の集計に `reauth_ok` を足し、`auth_ok` はフル認証だけとした。§4.3 に User-Name の仮名を鍵で戻すこと、§5 のメモリーの見積もりに文脈の分（未計測の概算）、§1・§6 に関わる記述を足した |
+| r29 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §2 のキーの一覧に `reauth:{再認証 ID}`・`reauth:imsi:{imsi}`・`reauth:index` を足し、仮名は Valkey に持たない（対応表なし）ことを書いた。§4.6 を新設（文脈の項目、鍵の包み方、期限、置く・取り出す・消すの Lua）。§3.3 の加入者の Lua に、変更・状態の変更・戻し・削除で文脈を消すことを足した。§4.1 の `eap:` に `fullauth_id_requested`・`next_reauth_id`・`k_encr`・`reauth_key`・`counter`・`nonce_s`・`reauth_count`・`full_auth_at` と状態 `REAUTH_SENT` を足し、`imsi`・`identity` の説明を改めた。§4.4 の利用の集計に `reauth_ok` を足し、`auth_ok` はフル認証だけとした。§4.3 に User-Name の仮名を鍵で戻すこと、§5 のメモリーの見積もりに文脈の分（未計測の概算）、§1・§6 に関わる記述を足した。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR15・PR16・PR17）を反映した: §4.1 の `eap:{traceId}` に `asked_identity`・`asked_imsi`（`EAP_CLIENT_ERROR` のログ用）を足し、§4.6 の既定の注記を決めた形に |

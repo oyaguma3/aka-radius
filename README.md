@@ -129,7 +129,7 @@ compose の `.env` に書く変数です。アプリが読む環境変数（`RAD
 | `RADIUS_EAP_AKA_PRIME_NETWORK_NAME` | No | EAP-AKA' のネットワーク名 (デフォルト: `WLAN`) |
 | `RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE` | No | テナントの刻印の Vendor-Specific の Vendor-Id と Vendor-Type (デフォルト: `32473` と `1`。エッジの設定と同じ値にする。auth・acct・admin) |
 | `RADIUS_IDENTITY_ISSUE` | No | フル認証のときに端末に渡す次の ID。`none`（渡さない）・`pseudonym`（仮名だけ）・`reauth`（再認証 ID だけ。高速再認証）・`both` (デフォルト: `none`。auth。`none` 以外では鍵のファイル `deployments/pseudonym/keys` が要る) |
-| `RADIUS_PSEUDONYM_MAX_AGE` | No | 仮名の期限 (デフォルト: `720h`。`0` は期限なし。過ぎた仮名を受けたら永続 ID を求める。auth) |
+| `RADIUS_PSEUDONYM_MAX_AGE` | No | 仮名の期限 (デフォルト: `0` = 期限なし。鍵で戻せる仮名は、発行からの時間によらず受ける。時間（〜`87600h`）を決めると、過ぎた仮名を受けたときに永続 ID を求める。auth) |
 | `RADIUS_REAUTH_MAX_COUNT`・`RADIUS_REAUTH_MAX_AGE` | No | 1 回のフル認証の後に続けて行える高速再認証の回数と、フル認証からの期限 (デフォルト: `32` と `24h`。どちらかを超えたらフル認証になる。auth) |
 | `RADIUS_REQUEST_TIMEOUT` | No | 要求 1 つの処理の期限 (デフォルト: `4s`。auth・acct) |
 | `RADIUS_MAX_INFLIGHT` | No | 同時に処理する要求の上限 (デフォルト: `256`。超えた要求は応えずに捨てる。auth・acct) |
@@ -144,14 +144,14 @@ compose の `.env` に書く変数です。アプリが読む環境変数（`RAD
 | `RADIUS_VERSION` | No | イメージのタグと、起動ログの `build` に出すビルドの版 (デフォルト: `dev`) |
 | `AKA_SHARED_NETWORK` | No | aka-vecgen の compose が作る共有ネットワークの名前（`docker-compose.aka-av.yml` 用。デフォルト: `aka-av`） |
 
-詳細は `deployments/.env.example` を参照してください。仮名と高速再認証の 4 つの既定（`none`・`720h`・`32`・`24h`）は今の値で、実機での確かめの後に改めて決めます。
+詳細は `deployments/.env.example` を参照してください。仮名と高速再認証の 4 つの既定（`none`・`0`・`32`・`24h`）は、2026-12-06 に実機での確かめの後に決めた値です（設計概要 §17.1）。
 
 コンテナの中のアプリが読む環境変数は次のとおりです（compose を使わずに動かす場合）。
 
 | サブコマンド | 環境変数 |
 |---|---|
 | 共通（auth・acct・admin） | `RADIUS_VALKEY_HOST`（既定 `valkey`）、`RADIUS_VALKEY_PORT`（既定 `6379`）、`RADIUS_VALKEY_PASSWORD`（必須）、`RADIUS_LOG_LEVEL`、`RADIUS_LOG_MASK_IMSI`、`RADIUS_HEALTH_ADDR`（healthcheck の口。既定 `127.0.0.1:9090`） |
-| auth | `RADIUS_AUTH_LISTEN_ADDR`（既定 `:1812`）、`RADIUS_FALLBACK_SECRET`、`RADIUS_EAP_AKA_PRIME_NETWORK_NAME`（既定 `WLAN`。EAP-AKA' の `anId` と AT_KDF_INPUT）、`RADIUS_SOURCES_FILE`（既定 `/etc/aka-radius/sources/sources.json`）、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`、`RADIUS_REQUEST_TIMEOUT`、`RADIUS_MAX_INFLIGHT`、`RADIUS_IDENTITY_ISSUE`（既定 `none`）、`RADIUS_PSEUDONYM_KEYS_FILE`（仮名の鍵のファイル。既定 `/etc/aka-radius/pseudonym/keys`）、`RADIUS_PSEUDONYM_MAX_AGE`（既定 `720h`）、`RADIUS_REAUTH_MAX_COUNT`（既定 `32`）、`RADIUS_REAUTH_MAX_AGE`（既定 `24h`） |
+| auth | `RADIUS_AUTH_LISTEN_ADDR`（既定 `:1812`）、`RADIUS_FALLBACK_SECRET`、`RADIUS_EAP_AKA_PRIME_NETWORK_NAME`（既定 `WLAN`。EAP-AKA' の `anId` と AT_KDF_INPUT）、`RADIUS_SOURCES_FILE`（既定 `/etc/aka-radius/sources/sources.json`）、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`、`RADIUS_REQUEST_TIMEOUT`、`RADIUS_MAX_INFLIGHT`、`RADIUS_IDENTITY_ISSUE`（既定 `none`）、`RADIUS_PSEUDONYM_KEYS_FILE`（仮名の鍵のファイル。既定 `/etc/aka-radius/pseudonym/keys`）、`RADIUS_PSEUDONYM_MAX_AGE`（既定 `0` = 期限なし）、`RADIUS_REAUTH_MAX_COUNT`（既定 `32`）、`RADIUS_REAUTH_MAX_AGE`（既定 `24h`） |
 | acct | `RADIUS_ACCT_LISTEN_ADDR`（既定 `:1813`）、`RADIUS_FALLBACK_SECRET`、`RADIUS_REQUEST_TIMEOUT`、`RADIUS_MAX_INFLIGHT`、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`、`RADIUS_PSEUDONYM_KEYS_FILE`（auth と同じ鍵のファイル。User-Name が仮名の Accounting の IMSI を決める。なくても起動する） |
 | admin | `RADIUS_ADMIN_LISTEN_ADDR`（既定 `:9444`）、`RADIUS_ADMIN_TLS_CERT`・`RADIUS_ADMIN_TLS_KEY`（既定 `/certs/server.pem`・`/certs/server.key`）、`RADIUS_ADMIN_CLIENTS_FILE`（既定 `/run/secrets/admin-clients`）、`RADIUS_ADMIN_NODE_NAME`、`RADIUS_AUDIT_DIR`（既定 `/var/lib/aka-radius/audit`）・`RADIUS_AUDIT_RETENTION_DAYS`・`RADIUS_AUDIT_MAX_LEN`、`RADIUS_SOURCES_FILE`（auth と同じ登録簿を読み取り専用で読む）、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`（`/status` に出す） |
 | コマンド（client・admin-cert・reauth clear） | 共通の Valkey の変数と、監査ログの `RADIUS_AUDIT_*`（admin のコンテナで動かせば compose の値を使う） |
@@ -210,6 +210,7 @@ acct は Accounting の累計からの増分で、IMSI・テナント・日（�
 既定では使いません（`RADIUS_IDENTITY_ISSUE=none`）。使う設定にすると、auth はフル認証のたびに、次の仮名（IMSI を鍵で暗号化した ID）と再認証 ID を端末に渡し、次の認証で受けます（設計概要 §8.5・§8.6）。
 
 - 仮名で始まった認証は、鍵で IMSI に戻してフル認証にします。「仮名 → IMSI」の対応表は持ちません（Valkey を戻しても、発行済みの仮名は読めます）。
+- 仮名は、既定では時間の期限で断りません（`RADIUS_PSEUDONYM_MAX_AGE=0`）。鍵で戻せる仮名は、発行からの時間によらず受けます。仮名が読めなくなるのは、鍵の行を消したとき（と鍵を失ったとき）だけです。鍵は定期には入れ替えません（運用ガイド 13.3）。
 - 再認証 ID で始まった認証は、Valkey に置いた文脈（前のフル認証から導いた鍵。IMSI ごとに 1 つ、1 回で使い切り）で高速再認証にします。取得先は呼びません。加入者の状態・刻印・ルールは毎回確かめ、加入者の状態・ルール・取得先を変えると文脈は消えます。
 - 鍵のファイル `deployments/pseudonym/keys`（1 行に `<鍵の印 0〜15>=<64 桁の 16 進>`）を auth と acct が読みます。最後の行の鍵で発行し、ほかの行の鍵は読むだけに使います。鍵そのものなので git に入れず、Valkey のバックアップとは別に保管します。失うと、発行済みの仮名はすべて読めなくなります。
 

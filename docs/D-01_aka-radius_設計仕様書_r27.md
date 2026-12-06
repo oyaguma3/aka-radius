@@ -83,9 +83,9 @@ aka-radius は MVP セット（[aka-mvpset](https://github.com/oyaguma3/aka-mvps
 
 | 機能 | 要点 |
 |---|---|
-| 仮名 | 「仮名 → IMSI」の対応表を持たず、IMSI を鍵のファイルの鍵で暗号化したものを仮名にする（Valkey を戻しても発行済みの仮名は読める）。鍵は世代つきで、`SIGHUP` で読み直す。期限は発行からの時間 |
+| 仮名 | 「仮名 → IMSI」の対応表を持たず、IMSI を鍵のファイルの鍵で暗号化したものを仮名にする（Valkey を戻しても発行済みの仮名は読める）。鍵は世代つきで、`SIGHUP` で読み直す。仮名は時間の期限で断らない（既定。鍵で戻せる仮名は発行からの時間によらず受ける。読めなくなるのは鍵の行を消したときと鍵を失ったときだけ）。鍵は定期には入れ替えない |
 | 高速再認証 | 文脈は Valkey に IMSI ごとに 1 つ。文脈の鍵は、鍵のファイルの鍵から導いた鍵で包んで持つ。加入者の状態・ルール・取得先の変更と削除で、同じ Lua の中で文脈を消す。高速再認証でも新しいセッションを作り、新しい MSK を返す |
-| 切り替え | 端末に何を渡すかは `RADIUS_IDENTITY_ISSUE`（`none`・`pseudonym`・`reauth`・`both`）。ノード全体の設定で、今の既定は `none`（渡さない） |
+| 切り替え | 端末に何を渡すかは `RADIUS_IDENTITY_ISSUE`（`none`・`pseudonym`・`reauth`・`both`）。ノード全体の設定で、既定は `none`（渡さない。使うときは、鍵を置いて `both` にする） |
 
 詳しくは D-09（状態機械、ID の要求、仮名、高速再認証、取得先のクライアント、判定）。
 
@@ -188,13 +188,13 @@ Valkey に置かないもの:
 - `deployments/docker-compose.yml` に auth・acct・admin・Valkey・Fluent Bit を置く。auth は `docker-compose.aka-av.yml` を重ねて、aka-vecgen の compose が作る共有ネットワーク `aka-av` に入る。admin は同じホストで試すときのための共有ネットワーク `aka-radius-admin` に入る。
 - 1812/udp・1813/udp・9444/tcp は、本番ではサービス用の WireGuard のアドレスにだけ結び付ける。
 - 設定は `deployments/.env`（項目は `deployments/.env.example` と README）。アプリが読む環境変数の接頭辞は `RADIUS_`。
-- 仮名と高速再認証の設定は次の 5 つ（auth。鍵のファイルのパスは acct も読む）。値は今の既定で、実機での確かめの後に改めて決める。
+- 仮名と高速再認証の設定は次の 5 つ（auth。鍵のファイルのパスは acct も読む）。既定の値は、2026-12-06 に実機での確かめの後に決めた（設計概要 §17.1 の PR13・PR16・PR17）。
 
-| 環境変数 | 今の既定 | 内容 |
+| 環境変数 | 既定 | 内容 |
 |---|---|---|
 | `RADIUS_IDENTITY_ISSUE` | `none` | フル認証のときに端末に渡す次の ID（`none`・`pseudonym`・`reauth`・`both`）。`none` 以外では鍵のファイルが要る（なければ auth は起動しない） |
 | `RADIUS_PSEUDONYM_KEYS_FILE` | `/etc/aka-radius/pseudonym/keys` | 仮名の鍵のファイル（compose は `deployments/pseudonym/` をマウントして、このパスに固定する） |
-| `RADIUS_PSEUDONYM_MAX_AGE` | `720h` | 仮名の期限（`0` は期限なし） |
+| `RADIUS_PSEUDONYM_MAX_AGE` | `0` | 仮名の期限（発行からの時間。`0` は期限なしで、鍵で戻せる仮名は発行からの時間によらず受ける。時間を決めると、過ぎた仮名を受けたときに永続 ID を求める） |
 | `RADIUS_REAUTH_MAX_COUNT` | `32` | 1 回のフル認証の後に続けて行える高速再認証の回数 |
 | `RADIUS_REAUTH_MAX_AGE` | `24h` | フル認証から高速再認証を受ける期限 |
 - 更新はイメージを手元か CI でビルドして送る（VPS の上ではビルドしない）。
@@ -253,4 +253,4 @@ Valkey に置かないもの:
 | r24 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 4（ビルドの版の埋め込み、`VALKEY_PASSWORD` が空なら compose が断ること、Valkey のヘルスチェック、停止の猶予）の反映: §7 の `docker-compose.yml` の全文を実ファイルに同期（5 つのアプリの build.args `VERSION: ${POC_VERSION:-dev}`、`REDIS_PASS` と `--requirepass` の `${VALKEY_PASSWORD:?…}`、Valkey の `VALKEYCLI_AUTH` と healthcheck `valkey-cli ping \| grep -q PONG`、vector-gateway / vector-api / provisioning-api の `stop_grace_period: 20s`）し、それぞれの注記を追加。§4 のシークレット管理の `VALKEY_PASSWORD` に空なら compose が断ることを追記。§8 の `VECTOR_GATEWAY_INTERNAL_TIMEOUT` に 0 以下なら起動しないことを、§3.5 の Auth Server → Vector Gateway に接続の確立を含む要求全体の上限であることを追記 |
 | r25 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 6（文書の整理）の反映: §3.4 の Valkey 障害の復旧検知の行の D-04 の参照から版数を外した（1 か所。今の版はドキュメント一覧で分かるため、参照に版を書かない）。§6 のリポジトリ構成の `docs/subdocs/`・`docs/testresults/` に、git の管理外（非公開）である旨を追記 |
 | r26 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: 題を「aka-radius 設計仕様書」に改め、MVP の作りに合わせて全面的に書き直した（設計概要 §1〜§6・§14 を骨に、MVP セットのデータ面での位置づけ、範囲、コンテナと口とサブコマンド、処理の概要、`internal/` のパッケージの地図、外部依存（`go.mod`）、データの要約、守り、配置の要約、文書の地図）。ミニPC と Admin-TUI・vector-api・vector-gateway・Provisioning API・PLMN による振り分けの記述、compose の全文の写し、ホスト OS の設定を削った（配置は D-08 と運用ガイド） |
-| r27 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6）の反映: §1 に仮名と高速再認証の位置づけ、§2 の対象に「仮名による認証と高速再認証」を足し、対象外から外して、入れないもの（公開鍵で暗号化された永続 ID、EAP-Nak、EAP-Key-Name、AT_RESULT_IND、テナント・加入者ごとの切り替え）を書いた。§3 に auth・acct の役割とコマンド `pseudonym-key`・`reauth clear`、§4.1 に ID の種類ごとの流れ・高速再認証・機能の要点の表、§4.2 に仮名の User-Name、§4.4 に文脈を消す口と数、§5 に `internal/pseudonym`・`internal/reauth` と依存の例外、§6 に go-eapaka v0.3.0、§7 に `reauth:` と仮名の鍵のファイル、§8 に鍵のファイルと文脈の守り、§9 に設定の 5 つを足した。管理API の版を 2.1.0 に改めた（§2・§3・§10）。あわせて、§6 の Go とビルドのイメージの版を `go.mod`・`Dockerfile` に合わせて 1.27.4 に直した（r26 は 1.27.3 のままだった） |
+| r27 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6）の反映: §1 に仮名と高速再認証の位置づけ、§2 の対象に「仮名による認証と高速再認証」を足し、対象外から外して、入れないもの（公開鍵で暗号化された永続 ID、EAP-Nak、EAP-Key-Name、AT_RESULT_IND、テナント・加入者ごとの切り替え）を書いた。§3 に auth・acct の役割とコマンド `pseudonym-key`・`reauth clear`、§4.1 に ID の種類ごとの流れ・高速再認証・機能の要点の表、§4.2 に仮名の User-Name、§4.4 に文脈を消す口と数、§5 に `internal/pseudonym`・`internal/reauth` と依存の例外、§6 に go-eapaka v0.3.0、§7 に `reauth:` と仮名の鍵のファイル、§8 に鍵のファイルと文脈の守り、§9 に設定の 5 つを足した。管理API の版を 2.1.0 に改めた（§2・§3・§10）。あわせて、§6 の Go とビルドのイメージの版を `go.mod`・`Dockerfile` に合わせて 1.27.4 に直した（r26 は 1.27.3 のままだった）。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR13）を反映した: §4.1 と §9 の仮名の期限の既定を `0`（期限なし）に、§9 の「改めて決める」の注記を決めた形に |

@@ -210,12 +210,12 @@ subscriber ──> reauth（加入者を書き換える Lua に、文脈を消�
 | `RADIUS_MAX_INFLIGHT` | `256` | 同時に処理する要求の上限（§4.4） |
 | `RADIUS_IDENTITY_ISSUE` | `none` | フル認証の Challenge で端末に渡す次の ID。`none`（渡さない）・`pseudonym`（仮名だけ）・`reauth`（再認証 ID だけ）・`both`。ほかの値は誤り（§6.12・§6.13） |
 | `RADIUS_PSEUDONYM_KEYS_FILE` | `/etc/aka-radius/pseudonym/keys` | 仮名の鍵のファイル（§6.12）。compose はこのパスに固定し、ディレクトリ `deployments/pseudonym/` を読み取り専用でマウントする |
-| `RADIUS_PSEUDONYM_MAX_AGE` | `720h` | 仮名の期限（発行からの時間。0〜87600h。`0` は期限なし） |
+| `RADIUS_PSEUDONYM_MAX_AGE` | `0` | 仮名の期限（発行からの時間。0〜87600h）。既定の `0` は期限なしで、鍵で戻せる仮名は発行からの時間によらず受ける（§6.12） |
 | `RADIUS_REAUTH_MAX_COUNT` | `32` | 1 回のフル認証の後に続けて行える高速再認証の回数（1〜65535） |
 | `RADIUS_REAUTH_MAX_AGE` | `24h` | フル認証から高速再認証を受ける期限（1m〜720h） |
 
 - compose が `.env` からこれらを組み立てて渡す（D-08）。値の形が違えば、ログの `error` に理由を出して終了する。
-- `RADIUS_IDENTITY_ISSUE` の既定（`none`）、仮名の期限（`720h`）、高速再認証の回数（`32`）と期限（`24h`）は今の既定で、実機での確かめの後に改めて決める（設計概要 §17.1 の「仮名と高速再認証で決めたこと」）。
+- `RADIUS_IDENTITY_ISSUE` の既定（`none`）、仮名の期限（`0` = 期限なし）、高速再認証の回数（`32`）と期限（`24h`）は、2026-12-06 に実機での確かめの後に決めた（設計概要 §17.1 の「仮名と高速再認証で決めたこと」の PR13・PR16・PR17。変えたのは仮名の期限だけで、前は `720h`）。`none` を既定にしたのは、前の版から入れ替えて `.env` を変えなければ今までどおり動き、鍵のファイルも要らないようにするため。
 - `RADIUS_IDENTITY_ISSUE` はノード全体の設定で、テナントや加入者ごとには変えられない。値と鍵のファイルの組み合わせでの動きは次のとおり。
 
 | `RADIUS_IDENTITY_ISSUE` | 鍵のファイル | 起動 | 仮名 | 再認証 ID |
@@ -527,7 +527,7 @@ Identity は `<種別の 1 文字><IMSI など>@<realm>` の形で、先頭の�
 | 属性 | 求めるもの | 送る場合 | ログ |
 |------|-----------|---------|------|
 | AT_FULLAUTH_ID_REQ | 仮名か永続 ID（再認証 ID は返さない） | 再認証 ID で始まったが、高速再認証をしない（§6.13 の「フル認証へ落とす条件」） | `EAP_FULLAUTH_ID_REQUESTED` |
-| AT_PERMANENT_ID_REQ | 永続 ID | 仮名を読めない（期限切れ、鍵がない、形が違う。§6.12）。または、AT_FULLAUTH_ID_REQ の応答がまた再認証 ID だった | `EAP_PERMANENT_ID_REQUESTED` |
+| AT_PERMANENT_ID_REQ | 永続 ID | 仮名を読めない（鍵がない、形が違う。時間の期限を設定したときは、期限切れも。§6.12）。または、AT_FULLAUTH_ID_REQ の応答がまた再認証 ID だった | `EAP_PERMANENT_ID_REQUESTED` |
 
 - AT_ANY_ID_REQ は送らない。
 - 1 つの AKA-Identity に入れる属性は 1 つだけ。Identifier は、受けた EAP-Response の Identifier に 1 を足した値。
@@ -547,7 +547,7 @@ Identity は `<種別の 1 文字><IMSI など>@<realm>` の形で、先頭の�
 
 **手順**（`engine.requestIdentity`）
 
-1. `eap:` を作る（最初の要求のとき）か書き足す（2 回目の要求のとき）。`stage` は `WAITING_IDENTITY`、`eap_type` は受けた ID の方式、求めた種類の印（`fullauth_id_requested` か `permanent_id_requested`）を立てる。
+1. `eap:` を作る（最初の要求のとき）か書き足す（2 回目の要求のとき）。`stage` は `WAITING_IDENTITY`、`eap_type` は受けた ID の方式、求めた種類の印（`fullauth_id_requested` か `permanent_id_requested`）を立てる。あわせて、求める直前に端末が出していた Identity を `asked_identity` に、それが期限を過ぎた仮名で鍵で戻せたときの IMSI を `asked_imsi` に書く（そうでなければ空。端末が求めに応じなかったときのログに出すだけで、判定には使わない）。
 2. EAP-Request/AKA-Identity を Access-Challenge で送る（State はトレースID）。
 3. 端末の EAP-Response/AKA-Identity の AT_IDENTITY を読み（`EAP_IDENTITY_RECEIVED`。`identity_type` に `permanent`・`pseudonym`・`reauth`）、上の表で振り分ける。
 
@@ -559,9 +559,24 @@ Identity は `<種別の 1 文字><IMSI など>@<realm>` の形で、先頭の�
 | 応答の ID が不正・EAP-SIM・公開鍵で暗号化された永続 ID | `EAP_IDENTITY_INVALID`・`EAP_UNSUPPORTED_TYPE`・`EAP_IDENTITY_ENCRYPTED`（§6.3） |
 | 永続 ID を求めたのに、読めない仮名か再認証 ID が返った | `EAP_IDENTITY_INVALID`（`identity_type` に返った種類） |
 | `WAITING_IDENTITY` でないときに AKA-Identity の応答が届いた | `EAP_UNEXPECTED_IDENTITY`（`eap:` は消さない。§6.5） |
-| 端末が Client-Error で答えた（永続 ID の要求に応じない端末。RFC 4187 §4.1.6） | `EAP_CLIENT_ERROR` |
+| 端末が Client-Error で答えた（永続 ID の要求に応じない端末。RFC 4187 §4.1.6） | `EAP_CLIENT_ERROR`（`requested` が `permanent_id` か `fullauth_id`） |
 
 - 永続 ID の要求に応じない端末は、仮名を読めなくなると認証できなくなる。仮名の対応表を持たず鍵で読む作り（§6.12）にしたのは、Valkey を戻したときにこの締め出しを起こさないためである。
+- 実機 2 種での確かめ（2026-12-06。hostapd 2.12 を相手にした端末の素の動き）: 既定の設定の端末は、AT_FULLAUTH_ID_REQ には仮名、AT_PERMANENT_ID_REQ には永続 ID で答えた。端末の OS によっては、仮の ID を使えるときは実際の ID をサーバーに返さない設定があり（確かめた OS の既定はオフ）、オンにした端末は、仮名を読めないと AT_PERMANENT_ID_REQ に AKA-Client-Error（AT_CLIENT_ERROR_CODE 0）を返した。その端末は同じ仮名を出し続け（Wi-Fi のネットワークの設定を削除して登録し直しても変わらない）、その設定をオフに戻すと永続 ID を返した。サーバーの側では救えないので、ログで見つけられるようにしてある（下の「Client-Error のログ」。運用ガイド 13.7）。
+
+**Client-Error のログ**（`engine.logClientError`。設計概要 §17.1 の PR15）
+
+端末の AKA-Client-Error は、どの状態でも拒否して `eap:` を消す（§6.5）。ログ `EAP_CLIENT_ERROR`（WARN）に、次の項目を出す。
+
+| 項目 | 内容 |
+|------|------|
+| `requested` | その前に端末へ何を求めていたか。`stage` が `WAITING_IDENTITY` で `permanent_id_requested` が立っていれば `permanent_id`、立っていなければ `fullauth_id`。`REAUTH_SENT` なら `reauthentication`。ほか（フル認証の Challenge の後）は `challenge` |
+| `imsi` | `eap:` の `imsi`。空なら `asked_imsi`（ID を求めている段階。期限を過ぎた仮名から戻せたときだけ入っている）。それもなければ空 |
+| `nas_identifier` | 要求の NAS-Identifier |
+| `error_code` | AT_CLIENT_ERROR_CODE の値（属性があるときだけ） |
+| `identity` | `asked_identity`（ID を求めたときだけ。`RADIUS_LOG_MASK_IMSI` が有効なら伏せる） |
+
+- `requested` が `permanent_id` なら、永続 ID を返さない設定の端末が、読めない仮名のまま求めを断った、と読める。
 - 方式は、応答の ID の先頭の文字で決め直す（§6.3）。
 
 ### 6.5 状態機械
@@ -638,7 +653,7 @@ REAUTH_SENT
 | Identity | `WAITING_IDENTITY` | §6.4 の振り分け | 拒否（`EAP_UNEXPECTED_IDENTITY`） |
 | Reauthentication | `REAUTH_SENT` | §6.13 の応答の検証 | 拒否（`EAP_STATE_ERR`） |
 | Authentication-Reject | どれでも | 拒否し `eap:` を消す（`EAP_AUTH_REJECT`） | — |
-| Client-Error | どれでも | 拒否し `eap:` を消す（`EAP_CLIENT_ERROR`） | — |
+| Client-Error | どれでも | 拒否し `eap:` を消す（`EAP_CLIENT_ERROR`。その前に何を求めていたかを `requested` に出す。§6.4） | — |
 | ほか | — | 拒否（`EAP_UNKNOWN_SUBTYPE`） | — |
 | 解析できない | — | 拒否（`EAP_PARSE_ERR`） | — |
 
@@ -652,6 +667,7 @@ REAUTH_SENT
 | `stage` | 状態（§6.5） | 毎回 |
 | `eap_type` | 23（EAP-AKA）か 50（EAP-AKA'） | 作るとき |
 | `fullauth_id_requested`、`permanent_id_requested` | AT_FULLAUTH_ID_REQ・AT_PERMANENT_ID_REQ で ID を求めたか（§6.4） | ID を求めたとき |
+| `asked_identity`、`asked_imsi` | ID を求める直前に端末が出していた Identity（送ったまま）と、それが期限を過ぎた仮名だったときに鍵で戻せた IMSI（そうでなければ空）。`EAP_CLIENT_ERROR` のログに出すだけで、判定と認証には使わない（§6.4） | ID を求めたとき |
 | `imsi`、`identity` | IMSI（仮名は戻した値、高速再認証は文脈の値）と、鍵の導出に使う Identity（端末が送ったまま。§6.3） | 判定を通ったとき |
 | `source_id` | 取得先の ID（再同期で同じ取得先に要求する） | 判定を通ったとき、ベクターを取ったとき |
 | `tenant_id`、`rule_index` | 刻印のテナントと、採ったルールの番号 | 判定を通ったとき |
@@ -724,7 +740,7 @@ REAUTH_SENT
 | `EAP_NOT_IDENTITY` | WARN | 最初の要求が Identity でない（Drop） |
 | `EAP_FULLAUTH_ID_REQUESTED`・`EAP_PERMANENT_ID_REQUESTED` | INFO | AKA-Identity で、仮名か永続 ID・永続 ID を求めた（`identity_type` は受けた ID の種類、`eap_type`） |
 | `PSEUDONYM_ACCEPTED` | INFO | 仮名を IMSI に戻した（IMSI、`identity`、`key_indicator`、`issued_at`） |
-| `PSEUDONYM_UNREADABLE` | INFO | 仮名を読めないので永続 ID を求める（`reason` は `no_keys`・`expired`・`unknown_key`・`invalid`・`format`。§6.12） |
+| `PSEUDONYM_UNREADABLE` | INFO | 仮名を読めないので永続 ID を求める（`reason` は `no_keys`・`expired`・`unknown_key`・`invalid`・`format`。§6.12）。`expired` のときだけ、鍵で戻せた `imsi`・`key_indicator`・`issued_at` も出す |
 | `PSEUDONYM_ISSUED` | INFO | 次の仮名を Challenge に載せた（IMSI、`next_pseudonym`、`key_indicator`） |
 | `PSEUDONYM_ISSUE_ERR`・`REAUTH_ISSUE_ERR` | WARN | 次の仮名・再認証 ID を作れない（渡さずに続ける）。`REAUTH_ISSUE_ERR` は、フル認証の Challenge でも高速再認証の要求でも出る |
 | `EAP_CHALLENGE_SENT`・`EAP_RESYNC_CHALLENGE` | INFO | Challenge・再同期の Challenge を送った（`source_id`） |
@@ -737,7 +753,7 @@ REAUTH_SENT
 | `REAUTH_STORE_ERR` | ERROR / WARN | 文脈を読めない（ERROR。フル認証にする）・置けない（WARN。Accept は返し、次はフル認証になる） |
 | `AUTH_MAC_INVALID`・`AUTH_RES_MISMATCH`・`AUTH_VERIFY_FAIL` | WARN | Challenge の応答の検証の失敗 |
 | `AUTH_RESYNC_LIMIT` | WARN | 再同期の上限を超えた |
-| `EAP_AUTH_REJECT`・`EAP_CLIENT_ERROR` | WARN | 端末が Authentication-Reject・Client-Error を返した |
+| `EAP_AUTH_REJECT`・`EAP_CLIENT_ERROR` | WARN | 端末が Authentication-Reject・Client-Error を返した。`EAP_CLIENT_ERROR` には `requested`・`nas_identifier`・`error_code`・`identity` を出す（§6.4） |
 | `EAP_STATE_ERR`・`EAP_UNEXPECTED_IDENTITY`・`EAP_UNKNOWN_SUBTYPE`・`EAP_PARSE_ERR` | WARN / ERROR | 状態の違う要求、解析の失敗 |
 | `EAP_CTX_NOT_FOUND` | WARN | `eap:` がない |
 | `EAP_CTX_CREATE_ERR`・`EAP_CTX_UPDATE_ERR`・`EAP_CTX_DECODE_ERR`・`EAP_CTX_INVALID`・`EAP_BUILD_ERR` | ERROR | `eap:` の読み書き・パケットの組み立ての失敗 |
@@ -785,9 +801,9 @@ REAUTH_SENT
 | 22 文字の中身 | 鍵の印 4 ビット ‖ AES-256 で暗号化した 1 ブロック（128 ビット）の 132 ビット |
 | ブロックの平文（16 バイト） | IMSI 8 バイト（1 桁 4 ビット。15 桁の前の 4 ビットは 1 で埋める）‖ 発行の時刻 3 バイト（Unix 時間を「時」に切り捨てた値）‖ 乱数 5 バイト |
 | realm | 付けずに渡す（端末が付ける） |
-| TS 33.234 との違い | 鍵は AES-256、発行の時刻を入れる（期限を鍵の入れ替えと切り離す）、文字は base64url |
+| TS 33.234 との違い | 鍵は AES-256、発行の時刻を入れる（ログで見える。時間の期限を設定したときの判定にも使う）、文字は base64url |
 
-- 乱数を含むので、同じ IMSI でも発行のたびに違う値になる。期限の内なら、前に発行した仮名も通る（1 つの IMSI に有効な仮名を 1 つに絞れない。使った仮名を無効にすることもできない）。
+- 乱数を含むので、同じ IMSI でも発行のたびに違う値になる。鍵で戻せるかぎり、前に発行した仮名も通る（1 つの IMSI に有効な仮名を 1 つに絞れない。使った仮名を無効にすることもできない）。
 - IMSI は 15 桁の数字に限る（加入者の登録の決まりと同じ）。
 
 **発行**（`Keyring.Issue`。エンジンの `nextIdentities`）
@@ -808,12 +824,13 @@ REAUTH_SENT
 | 3 | 鍵の印に当たる鍵がある | `unknown_key` |
 | 4 | 復号した平文の IMSI の部分が、埋め（1111）と 15 桁の数字になっている | `invalid` |
 | 5 | 発行の時刻が、今より 1 時間を超えて先でない | `invalid` |
-| 6 | 発行の時刻から `RADIUS_PSEUDONYM_MAX_AGE` を過ぎていない（`0` なら確かめない） | `expired` |
+| 6 | 発行の時刻から `RADIUS_PSEUDONYM_MAX_AGE` を過ぎていない（既定の `0` なら確かめない） | `expired` |
 
 - 読めたら `PSEUDONYM_ACCEPTED`（戻した IMSI、鍵の印、発行の時刻）を出し、戻した IMSI で永続 ID と同じ判定（§8）をしてフル認証に進む。鍵の導出に使う Identity は、端末が送った仮名（realm つき）のままである（§6.3）。
 - 読み取りは `RADIUS_IDENTITY_ISSUE` によらない。鍵のファイルがあれば、発行をやめた後（`none`・`reauth`）でも発行済みの仮名は読む。
 - 違う鍵やでたらめな値を復号すると、埋めと 15 桁の数字（4 ビット × 16 の決まった形）にはほぼならないので、4 で外れる。まれに形が合っても、その IMSI が登録されていなければ判定で拒否になり、登録されていても、その加入者の鍵を持たない端末は EAP-AKA の認証を通れない。
 - 5 の 1 時間は、発行の時刻を「時」に切り捨てていることと、時計のずれの分の余裕である。
+- 6 で外れたとき（`expired`）、`Keyring.Open` は誤りと一緒に戻した結果（IMSI・発行の時刻・鍵の印）も返す。エンジンは `PSEUDONYM_UNREADABLE` にその `imsi`・`key_indicator`・`issued_at` を出し、ID を求めるときに `asked_imsi` に残す（誰の仮名だったかをログに残すため。認証には使わない）。ほかの理由では、`reason` と `identity` だけを出す。
 
 **鍵のファイルと世代**（`RADIUS_PSEUDONYM_KEYS_FILE`。compose は `deployments/pseudonym/keys`）
 
@@ -826,7 +843,7 @@ REAUTH_SENT
 | 読む時 | 起動のとき（§3.2）と `SIGHUP`（§3.4）。読み直しは鍵の組をまるごと差し替える |
 | 置き方 | ディレクトリ `deployments/pseudonym/` を auth と acct に読み取り専用でマウントする（ファイルがなくても起動できるように、secrets ではなくディレクトリにした。D-08）。中身は git で管理しない |
 
-- 入れ替えは「新しい鍵を最後の行に足して `SIGHUP`（古い鍵は残す）→ 仮名の期限が過ぎたら古い鍵の行を消して `SIGHUP`」の順で行う。古い鍵を先に消すと、その鍵で発行した仮名が `unknown_key` で読めなくなり、永続 ID を求めることになる。手順は運用ガイドの 13.3。
+- 鍵は定期には入れ替えない（漏えいの疑いなどのときだけ新しい鍵を足す。設計概要 §17.1 の PR14）。足すときは「新しい鍵を最後の行に足して `SIGHUP`（古い鍵は残す）→ 古い鍵の仮名が届かなくなったのを確かめてから、古い鍵の行を消して `SIGHUP`」の順で行う。確かめ方は `PSEUDONYM_ACCEPTED` の `key_indicator`（受けた仮名の鍵の印）。古い鍵の行を消すと、その鍵で発行した仮名が `unknown_key` で読めなくなり、永続 ID を求めることになる。永続 ID を返さない設定の端末は、そこから戻れなくなる（§6.4）。手順は運用ガイドの 13.3。
 - 鍵の行はコマンド `aka-radius pseudonym-key gen -indicator <鍵の印>` で作る（標準出力に 1 行。鍵そのものなので、画面に出さずにファイルに直接足す）。ファイルの検査は `aka-radius pseudonym-key check`（鍵の数と、発行に使う鍵の印を出す。鍵の値は出さない）。
 - 鍵のファイルは Valkey のバックアップに入れず、別の場所に保管する（Valkey のバックアップだけでは、仮名を IMSI に戻せず、高速再認証の文脈の鍵も取り出せないようにするため。§6.13。保管のしかたは運用ガイドの 13.4）。
 - 同じ鍵のファイルを acct も読み、Accounting の User-Name の仮名を IMSI に戻す（D-10）。
@@ -834,9 +851,10 @@ REAUTH_SENT
 
 **期限**
 
-- `RADIUS_PSEUDONYM_MAX_AGE`（今の既定は 720 時間。実機での確かめの後に改めて決める）。発行の時刻は仮名の中に入っているので、期限は鍵の入れ替えの周期と切り離して決められる。
-- 期限は「時」の単位で切り捨てた発行の時刻から数えるので、最大で 1 時間ほど短くなる。
-- 期限を過ぎた仮名は `expired` で読めず、永続 ID を求める。端末が永続 ID で答えれば、その Challenge で新しい仮名を渡す。
+- 仮名は時間の期限で断らない。`RADIUS_PSEUDONYM_MAX_AGE` の既定は `0`（期限なし）で、鍵で戻せる仮名は発行からの時間によらず受ける（2026-12-06 に実機での確かめの後に決めた。設計概要 §17.1 の PR13。前の既定は 720 時間）。仮名が読めなくなるのは、運用者が鍵の行を消したとき（と鍵を失ったとき）だけである。
+- 理由: 永続 ID を返さない設定の端末は、読めない仮名のまま自分では戻れない（§6.4）。仮名は認証の材料ではない（この後に EAP-AKA の認証がある）。もとの 3GPP TS 33.234 にも時間の期限はない。
+- 0 以外の値（〜87600 時間）も設定できる。そのときは、期限を過ぎた仮名は `expired` で読めず、永続 ID を求める。端末が永続 ID で答えれば、その Challenge で新しい仮名を渡す。期限は「時」の単位で切り捨てた発行の時刻から数えるので、最大で 1 時間ほど短くなる。
+- 発行の時刻は、期限を設定しなくても仮名の中に残り、ログ（`PSEUDONYM_ACCEPTED` の `issued_at`）で見える。
 
 **ログ**
 
@@ -974,12 +992,12 @@ AKA-Challenge の応答を確かめた後（フル認証）と、AKA-Reauthentic
 
 **上限と期限**
 
-| 設定 | 今の既定 | 意味 |
+| 設定 | 既定 | 意味 |
 |------|---------|------|
 | `RADIUS_REAUTH_MAX_COUNT` | 32 | 1 回のフル認証の後に続けて行える高速再認証の回数。上限に達する回の要求には次の再認証 ID を入れないので、その次はフル認証になる |
 | `RADIUS_REAUTH_MAX_AGE` | 24 時間 | フル認証から高速再認証を受ける期限。文脈の期限にもなる |
 
-- どちらも今の既定で、実機での確かめの後に改めて決める。
+- どちらも、2026-12-06 に実機での確かめの後に、変えないと決めた（設計概要 §17.1 の PR16）。
 - 上限と期限で、1 回のフル認証から導いた鍵を使い続ける長さ（＝取得先に確かめずに通す長さ）が決まる。
 
 **文脈を消すきっかけ**
@@ -1346,4 +1364,4 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | r24 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 6（文書の整理）の反映: §1.3 の関連ドキュメントの表から、他の文書の版数を外した（11 か所。今の版はドキュメント一覧で分かるため、参照に版を書かない）。あわせて表の誤りを訂正（Acct Server詳細設計書の ID を D-05 → D-10 に、D-07 の名前を Admin TUI詳細設計書【後半】に、「E-03 テストガイドライン」を T-01 テスト戦略書に） |
 | r25 | 2026-10-23 | PoC セット（eapaka-pocset）の pocset-v1.0.1（Go 1.27.3 への更新。crypto/x509 の CVE-2026-111943（GO-2026-6809）の修正）の反映: Dockerfile 方針のビルドのイメージを実ファイルに同期（§2.6.1 の Dockerfile の例と §2.6.2 のベースイメージ選定の表を `golang:1.27.2-bookworm` → `golang:1.27.3-bookworm`（Go 1.27.3）に） |
 | r26 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: aka-radius のサブコマンド auth の設計に書き直した（コードを正にし、コードの写しを削った。4817 行 → 約 900 行）。§2 を 1 つのモジュールのパッケージ（`internal/auth/...` と共有の `internal/radiussrv`・`subscriber`・`sessions`・`usage` など）に、§3 を環境変数 `RADIUS_`・起動の順・`SIGHUP`・ループバックの healthcheck に、§4 を共通の受け口（goroutine への受け渡し、重複応答のキャッシュ・要求の期限・同時処理の上限（Guard）、パニックの回復、停止の順）に改めた。§6 に、本PoC の D-03 の状態機械（状態・遷移・振り分け）をコードに合わせて取り込み（§6.5）、IMSI を EAP の Identity から取ること、再同期を 1 回までにしたこと、EAP-AKA' の CK'・IK' を取得先から受けることを書いた。§7 を vector-gateway 連携から取得先のクライアントに作り直した（本PoC の D-12 の登録簿・mTLS・起動の検証・HTTP の状態の扱いを取り込み、契約 §6・§9.3・R1〜R7 との対応、取得先ごとの遮断器と `stat:sources` の報告、`VECTOR_*`、トレースID、`sources check`）。§8 をベクターを取る前の判定（有無 → 状態 → 刻印 → ルール、Accept の前に状態をもう一度）に作り直した。§9 にセッションと索引の作成、利用の集計の `auth_ok` を書いた。§10（Go 実装定義）と、各節のコードの写し（main.go、構造体、Dockerfile など）を削った |
-| r27 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §1.2・§1.5・§1.6・§1.7 に仮名と高速再認証を足し、§1.4 の対象外から「仮名による認証」「高速再認証」を外して、入れないもの（公開鍵で暗号化された永続 ID は見分けて拒否、AT_RESULT_IND、EAP-Key-Name、EAP-Nak、方式をまたぐ高速再認証、テナント・加入者ごとの切り替え）を書いた。§2 に `internal/pseudonym`・`internal/reauth` と依存の向き、go-eapaka v0.3.0 を足した。§3.1 に `RADIUS_IDENTITY_ISSUE`・`RADIUS_PSEUDONYM_KEYS_FILE`・`RADIUS_PSEUDONYM_MAX_AGE`・`RADIUS_REAUTH_MAX_COUNT`・`RADIUS_REAUTH_MAX_AGE` と、設定と鍵のファイルの組み合わせの表を、§3.2 の起動の順に鍵のファイルの読み込みを、§3.4 に `SIGHUP` での鍵のファイルの読み直しを、§3.7 に仮名・再認証 ID のマスクを足した。§5.6 の EAP の Identifier を直した（EAP-Request は直前の EAP-Response に 1 を足した値、EAP-Success・EAP-Failure は直前の EAP-Response と同じ値。RFC 3748 §4.2。r26 までは、どれも 1 を足した値と書いていた）。§6.3 の Identity の表を今の扱い（読める仮名はフル認証、再認証 ID は高速再認証、先頭が NUL は拒否）に直し、§6.4「フル認証への誘導」を「ID の要求（AKA-Identity）」に書き直した（AT_FULLAUTH_ID_REQ と AT_PERMANENT_ID_REQ、求める順、拒否の条件）。§6.5 の状態機械に `REAUTH_SENT` と ID の要求の 2 回目を足し、`NEW` を `stage` に書かないことに直した。§6.6 の `eap:` の項目を今の項目に、§6.7・§6.8 に Challenge の AT_IV・AT_ENCR_DATA（次の仮名と再認証 ID）と K_encr を、§6.9 に再同期の後の Challenge での作り直しを、§6.10 に `PSEUDONYM_*`・`REAUTH_*`・`EAP_FULLAUTH_ID_REQUESTED`・`EAP_PERMANENT_ID_REQUESTED`・`EAP_IDENTITY_ENCRYPTED` を、§6.11 に RFC の節を足した。§6.12「仮名」（形、発行、読み取り、鍵のファイルと世代、期限）と §6.13「高速再認証」（再認証 ID、文脈と鍵の包み方、流れ、フル認証へ落とす条件と `reason`、応答の検証、カウンター、鍵の導出、受理の共通化、上限と期限、文脈を消すきっかけ）を新しく作った。§8（判定は仮名・高速再認証でも同じ、Access-Accept の属性）と §9（高速再認証でも新しいセッション、`auth_ok` はフル認証だけで高速再認証は `reauth_ok`、`reauth:` のキー）を直した |
+| r27 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §1.2・§1.5・§1.6・§1.7 に仮名と高速再認証を足し、§1.4 の対象外から「仮名による認証」「高速再認証」を外して、入れないもの（公開鍵で暗号化された永続 ID は見分けて拒否、AT_RESULT_IND、EAP-Key-Name、EAP-Nak、方式をまたぐ高速再認証、テナント・加入者ごとの切り替え）を書いた。§2 に `internal/pseudonym`・`internal/reauth` と依存の向き、go-eapaka v0.3.0 を足した。§3.1 に `RADIUS_IDENTITY_ISSUE`・`RADIUS_PSEUDONYM_KEYS_FILE`・`RADIUS_PSEUDONYM_MAX_AGE`・`RADIUS_REAUTH_MAX_COUNT`・`RADIUS_REAUTH_MAX_AGE` と、設定と鍵のファイルの組み合わせの表を、§3.2 の起動の順に鍵のファイルの読み込みを、§3.4 に `SIGHUP` での鍵のファイルの読み直しを、§3.7 に仮名・再認証 ID のマスクを足した。§5.6 の EAP の Identifier を直した（EAP-Request は直前の EAP-Response に 1 を足した値、EAP-Success・EAP-Failure は直前の EAP-Response と同じ値。RFC 3748 §4.2。r26 までは、どれも 1 を足した値と書いていた）。§6.3 の Identity の表を今の扱い（読める仮名はフル認証、再認証 ID は高速再認証、先頭が NUL は拒否）に直し、§6.4「フル認証への誘導」を「ID の要求（AKA-Identity）」に書き直した（AT_FULLAUTH_ID_REQ と AT_PERMANENT_ID_REQ、求める順、拒否の条件）。§6.5 の状態機械に `REAUTH_SENT` と ID の要求の 2 回目を足し、`NEW` を `stage` に書かないことに直した。§6.6 の `eap:` の項目を今の項目に、§6.7・§6.8 に Challenge の AT_IV・AT_ENCR_DATA（次の仮名と再認証 ID）と K_encr を、§6.9 に再同期の後の Challenge での作り直しを、§6.10 に `PSEUDONYM_*`・`REAUTH_*`・`EAP_FULLAUTH_ID_REQUESTED`・`EAP_PERMANENT_ID_REQUESTED`・`EAP_IDENTITY_ENCRYPTED` を、§6.11 に RFC の節を足した。§6.12「仮名」（形、発行、読み取り、鍵のファイルと世代、期限）と §6.13「高速再認証」（再認証 ID、文脈と鍵の包み方、流れ、フル認証へ落とす条件と `reason`、応答の検証、カウンター、鍵の導出、受理の共通化、上限と期限、文脈を消すきっかけ）を新しく作った。§8（判定は仮名・高速再認証でも同じ、Access-Accept の属性）と §9（高速再認証でも新しいセッション、`auth_ok` はフル認証だけで高速再認証は `reauth_ok`、`reauth:` のキー）を直した。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR13〜PR17）を反映した: §3.1 と §6.12 の仮名の期限の既定を `0`（期限なし）に、§6.4 に実機での端末の動きと `EAP_CLIENT_ERROR` の項目（`requested`・`nas_identifier`・`error_code`・`identity`）、§6.6 に `asked_identity`・`asked_imsi`、§6.10・§6.12 に `PSEUDONYM_UNREADABLE` の `expired` のときの項目、§6.12 の鍵の入れ替え、既定の注記 |

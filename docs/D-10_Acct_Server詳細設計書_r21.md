@@ -250,15 +250,15 @@ IMSI:
 
 User-Name の仮名（設計概要 §10.2。仮名と高速再認証の PR8）:
 
-- AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の Accounting の User-Name は仮名になる。acct は auth と同じ鍵のファイルを読み、仮名を IMSI に戻す（`internal/pseudonym` の `Keyring.Open`。仮名の形と鍵のファイルの形は設計概要 §8.5・D-09）。
-- 仮名の期限（`RADIUS_PSEUDONYM_MAX_AGE`）は見ない。期限は認証のときに auth が確かめてあり、長いセッションの Accounting でも IMSI を決められるようにするため。発行の時刻が今より 1 時間以上先のものは、auth と同じく読めないものとして扱う。
+- AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の Accounting の User-Name は仮名になる。実機での確かめ（2026-12-06）では、AP は EAP-Response/Identity の値（端末が最初に出した ID）をそのまま入れた。AKA-Identity の往復で別の ID に落ちても変わらないので、auth が読めなかった古い再認証 ID やほかの EAP サーバーの仮名のこともある。IMSI の決め方は変えない（まず Class のセッション。Access-Accept に User-Name を返して AP に使わせることはしない。設計概要 §17.1 の PR18）。acct は auth と同じ鍵のファイルを読み、仮名を IMSI に戻す（`internal/pseudonym` の `Keyring.Open`。仮名の形と鍵のファイルの形は設計概要 §8.5・D-09）。
+- 仮名の期限（`RADIUS_PSEUDONYM_MAX_AGE`）は見ない。既定（`0`）では auth も時間の期限で断らない。auth に時間を設定したときも、期限は認証のときに auth が確かめてあり、長いセッションの Accounting でも IMSI を決められるように、acct は見ない。発行の時刻が今より 1 時間以上先のものは、auth と同じく読めないものとして扱う。
 - 鍵は、鍵のファイルにあるどの世代でも戻せる（発行に使う最後の行の鍵に限らない）。鍵の印に当たる行を消した後の仮名は戻せない。
 - 次のものは User-Name から IMSI を取れない（空として 4 に進む）。
 
 | User-Name | 理由 |
 |---|---|
 | 再認証 ID（`4`・`8` で始まる） | 乱数で、IMSI を含まない。高速再認証の文脈は 1 回で使い切りなので、後から引くこともできない |
-| 読めない仮名 | acct が鍵を読み込んでいない（鍵のファイルがない・読めない）、鍵の印に当たる鍵がない、戻した中身が IMSI の形でない（ほかの鍵の仮名、でたらめな値） |
+| 読めない仮名 | acct が鍵を読み込んでいない（鍵のファイルがない・読めない）、鍵の印に当たる鍵がない、戻した中身が IMSI の形でない・仮名の形でない（ほかの鍵の仮名、ほかの EAP サーバーが渡した仮名、でたらめな値） |
 | エッジが NAS-Identifier と同じ値で補った User-Name | User-Name のない Accounting に、エッジが NAS-Identifier の値を入れることがある。永続 ID にも仮名にも当たらないので、IMSI と読み違えない |
 | ない、ほかの形 | — |
 
@@ -438,4 +438,4 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 | r18 | 2026-10-23 | PoC セット（eapaka-pocset）の pocset-v1.0.1（Go 1.27.3 への更新。crypto/x509 の CVE-2026-111943（GO-2026-6809）の修正）の反映: Dockerfile 方針のビルドのイメージを実ファイルに同期（§2.5.1 の Dockerfile の例と §2.5.2 のベースイメージ選定の表を `golang:1.27.2-bookworm` → `golang:1.27.3-bookworm`（Go 1.27.3）に） |
 | r19 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: 全面的に書き直した。§5 を、1 つの Lua（`internal/acct/store` の `accountScript`）による重複と順序の判定・前回の累計からの増分（Gigawords）・利用の集計への足し込み・セッションと索引の更新、重複の判定のキー `acct:seen:{送信元}:{NAS}:{Acct-Session-Id}`、テナントと IMSI の決め方、Event-Timestamp による日の割り当て、記録できないときは応答しないこと、Accounting-On/Off に作り直した。重複応答のキャッシュ・要求の期限・同時処理の上限（`radiussrv.Guard`）と受けたパケットの goroutine への受け渡し（§4.4）、セッションの索引の掃除（§6）を足した。環境変数を `RADIUS_` に改め、パッケージ構成・設定構造体・Dockerfile・ハンドラーや起動の処理などのコードの写しを要約にした。D-03・D-11・E-03 への参照を外した |
 | r20 | 2026-11-18 | MVP セットの段階 6-5 の Accounting のセッションの作り直し（aka-mvpset の確認事項 C6-4。受入試験の予行で、PMKSA のキャッシュのつなぎ直しのように Access-Accept を経ない Accounting が `ACCT_SESSION_NOT_FOUND`（WARN）を出し続けたため）の反映: §5.2 の `sess:` の行、§5.8 にセッションの作り直し（Start・Interim で、Class のセッションがなく IMSI が分かるとき）、§8.1 に `ACCT_SESSION_RESUMED` |
-| r21 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6・§10.2、§17.1 の「仮名と高速再認証で決めたこと」の PR8）の反映: §5.5 の IMSI の決め方の 3 番目（User-Name）に、仮名を鍵で IMSI に戻す場合を足した（期限は見ない。再認証 ID、読めない仮名、エッジが NAS-Identifier と同じ値で補った User-Name は読めない）と、`ACCT_IMSI_UNKNOWN` になる場面。§3.1 に `RADIUS_PSEUDONYM_KEYS_FILE`、§9 に鍵のファイルの読み込み（なくても読めなくても起動する）と `SIGHUP` の読み直し、§8 に `PSEUDONYM_KEYS_*`。§5.7 に `reauth_ok`（auth が足す。`auth_ok` はフル認証だけ）、§5.8 に高速再認証の Accept でも新しいセッションと Class になること。§1・§2・§4.2・§5.1・§10 を合わせた |
+| r21 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6・§10.2、§17.1 の「仮名と高速再認証で決めたこと」の PR8）の反映: §5.5 の IMSI の決め方の 3 番目（User-Name）に、仮名を鍵で IMSI に戻す場合を足した（期限は見ない。再認証 ID、読めない仮名、エッジが NAS-Identifier と同じ値で補った User-Name は読めない）と、`ACCT_IMSI_UNKNOWN` になる場面。§3.1 に `RADIUS_PSEUDONYM_KEYS_FILE`、§9 に鍵のファイルの読み込み（なくても読めなくても起動する）と `SIGHUP` の読み直し、§8 に `PSEUDONYM_KEYS_*`。§5.7 に `reauth_ok`（auth が足す。`auth_ok` はフル認証だけ）、§5.8 に高速再認証の Accept でも新しいセッションと Class になること。§1・§2・§4.2・§5.1・§10 を合わせた。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR13・PR18）を反映した: §5.5 に、AP が User-Name に EAP-Response/Identity の値をそのまま入れることと、IMSI の決め方は変えないこと。仮名の期限の既定が `0` になったことに合わせて、期限を見ないことの説明を直した |

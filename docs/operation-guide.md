@@ -145,7 +145,7 @@ provisioner=0123…cdef
 
 規則は aka-vecgen と同じ。aka-vecgen 側の状態とは別に持つ（どちらかで止めればフル認証は通らない）。
 
-- 高速再認証を使う設定（13 章）では、高速再認証は取得先を呼ばないので、**aka-vecgen の側だけで止めても、高速再認証の文脈が残っているあいだ（今の既定で、フル認証から最長 24 時間・32 回）は高速再認証で通る**。すぐに止めたいときは aka-radius の側の状態も変える（状態を変えると、その加入者の文脈は消える。13.6）。
+- 高速再認証を使う設定（13 章）では、高速再認証は取得先を呼ばないので、**aka-vecgen の側だけで止めても、高速再認証の文脈が残っているあいだ（既定で、フル認証から最長 24 時間・32 回）は高速再認証で通る**。すぐに止めたいときは aka-radius の側の状態も変える（状態を変えると、その加入者の文脈は消える。13.6）。
 
 ### 6.2 ルールの評価
 
@@ -177,7 +177,7 @@ auth は最初の要求（IMSI が分かった時点）で、認証ベクター�
 
 ### 6.3 Accounting と利用の集計
 
-acct は Accounting-Request（Start・Interim・Stop）ごとに、重複の判定・前回の累計からの増分・利用の集計への足し込み・セッションの更新を 1 つの Lua で行う（Gigawords と Event-Timestamp を扱う。詳しくは D-10）。テナントは信頼する送信元の刻印から決め、分からなければ `0` で集計する（`ACCT_TENANT_UNKNOWN`）。IMSI は、セッション（Class）→ 前の Accounting の記録 → User-Name の順に決める。User-Name が仮名のときは、仮名の鍵のファイルで IMSI に戻す（acct も auth と同じ鍵のファイルを読む。13 章）。再認証 ID の User-Name からは決められない。IMSI が分からなければ集計しない（`ACCT_IMSI_UNKNOWN`）。Valkey に書けないときは Accounting-Response を返さない（NAS に送り直させて、集計の取りこぼしを防ぐ）。Class のセッションがない Start・Interim（端末が PMKSA のキャッシュでつなぎ直したときなど、Access-Accept を経ないとき）は、IMSI が分かればセッションを作り直す（`ACCT_SESSION_RESUMED`、INFO。作り直せなければ `ACCT_SESSION_NOT_FOUND`、WARN。どちらも集計には入る）。集計は日本時間の日ごとに 8 日持ち、aka-ossbss が `GET /admin/v2/usage?date=YYYY-MM-DD` で毎日取り出す。認証の成功は、フル認証（`authOk`）と高速再認証（`reauthOk`）を別に数える（課金レコードの認証の成功は `authOk` だけ）。
+acct は Accounting-Request（Start・Interim・Stop）ごとに、重複の判定・前回の累計からの増分・利用の集計への足し込み・セッションの更新を 1 つの Lua で行う（Gigawords と Event-Timestamp を扱う。詳しくは D-10）。テナントは信頼する送信元の刻印から決め、分からなければ `0` で集計する（`ACCT_TENANT_UNKNOWN`）。IMSI は、セッション（Class）→ 前の Accounting の記録 → User-Name の順に決める。User-Name が仮名のときは、仮名の鍵のファイルで IMSI に戻す（acct も auth と同じ鍵のファイルを読む。13 章）。再認証 ID の User-Name からは決められない。AP は User-Name に、端末が最初に出した ID（EAP-Response/Identity の値）をそのまま入れる（認証の途中で別の ID に落ちても変わらない。auth が読めない古い再認証 ID のこともある）ので、ふだんは Class のセッションで決まる。IMSI が分からなければ集計しない（`ACCT_IMSI_UNKNOWN`）。Valkey に書けないときは Accounting-Response を返さない（NAS に送り直させて、集計の取りこぼしを防ぐ）。Class のセッションがない Start・Interim（端末が PMKSA のキャッシュでつなぎ直したときなど、Access-Accept を経ないとき）は、IMSI が分かればセッションを作り直す（`ACCT_SESSION_RESUMED`、INFO。作り直せなければ `ACCT_SESSION_NOT_FOUND`、WARN。どちらも集計には入る）。集計は日本時間の日ごとに 8 日持ち、aka-ossbss が `GET /admin/v2/usage?date=YYYY-MM-DD` で毎日取り出す。認証の成功は、フル認証（`authOk`）と高速再認証（`reauthOk`）を別に数える（課金レコードの認証の成功は `authOk` だけ）。
 
 ## 7. 証明書
 
@@ -318,7 +318,7 @@ Valkey のデータの形を変える版では、その版の README と設計�
 - compose のファイルも新しい版に置き換える（auth と acct にディレクトリ `pseudonym/` のマウントと環境変数が足されている。`pseudonym/` はリポジトリにあり、中は空でよい）。
 - 設定を変えなければ、今までどおり動く（`RADIUS_IDENTITY_ISSUE` の既定は `none` で、鍵のファイルは要らない）。Valkey の今までのキーの形は変わらない（高速再認証の文脈のキーと、利用の集計の `reauth_ok` が足されるだけ）。
 - 使い始めるのは、上げた後に 13.2 の手順で。
-- 仮名か再認証 ID を渡した後に前の版へ戻すと、前の版は仮名と再認証 ID を読まずに永続 ID を求める。永続 ID を返さない作りの端末は、端末の側で入れ直すまでつながらないことがある（13.7）。
+- 仮名か再認証 ID を渡した後に前の版へ戻すと、前の版は仮名と再認証 ID を読まずに永続 ID を求める。永続 ID を返さない設定の端末は、端末の側でその設定を変えるまでつながらない（13.7）。
 
 ## 12. 障害時の確かめ
 
@@ -329,7 +329,7 @@ Valkey のデータの形を変える版では、その版の README と設計�
 | 断続的に通らない、遅い | `VECTOR_TEMPORARY_ERR`・`CB_OPEN`（`/status` の `circuitBreaker`）、`sources check`、aka-vecgen の負荷。`RADIUS_OVERLOAD`（同時処理の上限） |
 | 再同期が続く | UE の SQN と aka-vecgen の SQN の方式（aka-vecgen の運用ガイド） |
 | 利用の集計が増えない | acct のログの `ACCT_IMSI_UNKNOWN`・`ACCT_TENANT_UNKNOWN`、エッジが Accounting を送っているか、`VALKEY_CONN_ERR`（応答を返していない）。仮名を渡す設定で `ACCT_IMSI_UNKNOWN` の `user_name` が `2`・`7` で始まる仮名なら、acct が鍵を読んでいない（acct の起動か読み直しのログが `PSEUDONYM_KEYS_NONE`・`PSEUDONYM_KEYS_LOAD_ERR`。13.3） |
-| 仮名を渡してから、つながらない端末がある | auth のログの `PSEUDONYM_UNREADABLE`（`reason`）と、その後の `EAP_IDENTITY_INVALID`・`EAP_CLIENT_ERROR`（永続 ID を求めたが返らなかった）。鍵のファイルと期限、端末の側の入れ直し（13.7） |
+| 仮名を渡してから、つながらない端末がある | auth のログの `PSEUDONYM_UNREADABLE`（`reason`）と、その後の `EAP_CLIENT_ERROR`（`requested` が `permanent_id`）・`EAP_IDENTITY_INVALID`（永続 ID を求めたが返らなかった）。鍵のファイル（古い行を消していないか）と、端末の側の「永続 ID を返さない」設定（13.7） |
 | 高速再認証にならない（いつもフル認証） | auth の起動のログの `identity_issue`（`reauth` か `both` か）、`REAUTH_ISSUED` が出ているか（出ていなければ `REAUTH_ISSUE_ERR`・`REAUTH_STORE_ERR`）、`REAUTH_FALLBACK` の `reason`（13.8）。端末と AP が高速再認証を使う作りかどうかにもよる |
 | 止めた加入者がまだ通信できる | つながっている端末は切らない。次の再認証か Session-Timeout の後に拒否される（13.6） |
 | 管理API につながらない | admin のログの `ADMIN_CLIENT_REJECTED`（ピン）、サーバー証明書の SAN と期限（`admin-cert`）、`RADIUS_ADMIN_BIND` と nftables |
@@ -353,12 +353,12 @@ Valkey のデータの形を変える版では、その版の README と設計�
 
 ### 13.1 設定
 
-`.env` に書き、変えたら auth を作り直す（`SIGHUP` で読み直すのは鍵のファイルだけ）。**値はどれも今の既定で、実機での確かめの後に改めて決める。**
+`.env` に書き、変えたら auth を作り直す（`SIGHUP` で読み直すのは鍵のファイルだけ）。既定の値は、2026-12-06 に実機での確かめの後に決めた（設計概要 §17.1 の PR13・PR16・PR17）。
 
-| 変数 | 今の既定 | 内容 |
+| 変数 | 既定 | 内容 |
 |---|---|---|
-| `RADIUS_IDENTITY_ISSUE` | `none` | フル認証のときに端末に渡す次の ID。`none`（渡さない）・`pseudonym`（仮名だけ）・`reauth`（再認証 ID だけ）・`both`（両方）。ノード全体の設定で、テナントや加入者ごとには変えられない |
-| `RADIUS_PSEUDONYM_MAX_AGE` | `720h` | 仮名の期限（発行からの時間。0〜87600h。`0` は期限なし）。過ぎた仮名を受けたら永続 ID を求める（13.7） |
+| `RADIUS_IDENTITY_ISSUE` | `none` | フル認証のときに端末に渡す次の ID。`none`（渡さない）・`pseudonym`（仮名だけ）・`reauth`（再認証 ID だけ）・`both`（両方）。ノード全体の設定で、テナントや加入者ごとには変えられない。既定が `none` なのは、前の版から入れ替えて `.env` を変えなければ今までどおり動き、鍵のファイルも要らないようにするため。使うときは、鍵を置いて `both` にする（13.2）。切り替えが効くのは各端末の次のフル認証からで、`none` に戻しても発行済みの仮名は読める（13.5） |
+| `RADIUS_PSEUDONYM_MAX_AGE` | `0` | 仮名の期限（発行からの時間。0〜87600h）。既定の `0` は期限なしで、鍵で戻せる仮名は発行からの時間によらず受ける（仮名が読めなくなるのは、鍵の行を消したときと鍵を失ったときだけ）。時間を決めると、過ぎた仮名を受けたときに永続 ID を求める（`expired`）。永続 ID を返さない設定の端末はつながらなくなるので（13.7）、ふつうは `0` のままにする |
 | `RADIUS_REAUTH_MAX_COUNT` | `32` | 1 回のフル認証の後に続けて行える高速再認証の回数（1〜65535）。超えたらフル認証になる |
 | `RADIUS_REAUTH_MAX_AGE` | `24h` | フル認証から高速再認証を受ける期限（1 分〜720h）。過ぎたらフル認証になる。文脈もこの時間で消える |
 | `RADIUS_PSEUDONYM_KEYS_FILE` | `/etc/aka-radius/pseudonym/keys` | 鍵のファイル（コンテナの中のパス）。compose が auth と acct に固定で渡すので、`.env` には書かない |
@@ -374,7 +374,7 @@ Valkey のデータの形を変える版では、その版の README と設計�
 
 ### 13.2 使い始める
 
-仮名を渡す設定（`pseudonym`・`both`）にする前に、13.7 を読む（仮名を渡した後は、鍵のファイルを失ったり、期限の内に鍵の行を消したりすると、端末の作りによってはつながらなくなる）。
+仮名を渡す設定（`pseudonym`・`both`）にする前に、13.7 を読む（仮名を渡した後は、鍵のファイルを失ったり、その鍵の仮名を持つ端末が残っているうちに鍵の行を消したりすると、端末の設定によってはつながらなくなる）。
 
 1. 鍵のファイルを作る。鍵そのものなので、画面に出さずにファイルに直接足す。鍵の印（`-indicator`）は 0〜15 のどれか。
 
@@ -432,7 +432,9 @@ Valkey のデータの形を変える版では、その版の README と設計�
 
 ### 13.3 鍵を入れ替える
 
-鍵は世代で持つ。最後の行の鍵で発行し、ほかの行の鍵は読むだけに使うので、新しい鍵を足してから、古い鍵で発行した仮名の期限が過ぎるのを待って古い行を消す。
+**鍵は定期には入れ替えない。** 新しい鍵を足すのは、漏えいの疑いなどのときだけにする（仮名には時間の期限がなく、鍵の行を消すと、その鍵の仮名を持つ端末が 13.7 の「読めない仮名」になるため）。
+
+鍵は世代で持つ。最後の行の鍵で発行し、ほかの行の鍵は読むだけに使うので、新しい鍵を足してから、古い鍵の仮名が届かなくなったのを確かめて古い行を消す。
 
 1. 新しい鍵を**最後の行**に足す。鍵の印は、今のファイルにない値にする。
 
@@ -455,15 +457,22 @@ Valkey のデータの形を変える版では、その版の README と設計�
    最後の `up -d` は、`SIGHUP` を送ったコンテナに Docker が付ける「手で止めた」の印を消すため（3 章の注記がこの手順にも当たる。送ったままだと、ホストを再起動したときに Docker だけでは起き上がらない。動いているコンテナは作り直されない）。
 
 3. 鍵のファイルの写しを取り直す（13.4）。
-4. 仮名の期限（`RADIUS_PSEUDONYM_MAX_AGE`。今の既定で 720 時間）が過ぎるのを待つ。この間、古い鍵で発行した仮名と、古い鍵で包んだ文脈は、古い行の鍵で読める。
-5. 古い行を消し、`pseudonym-key check` で確かめてから、2 と同じように読み直させる。
+4. 古い鍵の仮名が届かなくなるのを待つ。この間、古い鍵で発行した仮名と、古い鍵で包んだ文脈は、古い行の鍵で読める。端末は、次のフル認証で新しい鍵の仮名を受け取ると、それを使うようになる。確かめ方は、auth のログ `PSEUDONYM_ACCEPTED` の `key_indicator`（受けた仮名の鍵の印）。古い印の行が、端末がつながない期間より十分に長いあいだ出ていないことを見る（MVP セットの監視では、鍵の印ごとの受理の数として見る。aka-mvpset の側の KPI）。ノードのログは 2 週間で消える（9.1）ので、それより長く見るときは、取り出してあるログか監視の数で確かめる。
+
+   ```bash
+   # 古い鍵の印（例では 1）の仮名を、最後に受けた行（圧縮したファイルも含めて探す。jq の使い方は O-05）
+   zcat -f logs_on_host/auth.log* | jq -c 'select(.event_id == "PSEUDONYM_ACCEPTED" and .key_indicator == 1) | {time, key_indicator, issued_at}' | sort | tail -n 1
+   ```
+
+5. 古い行を消し、`pseudonym-key check` で確かめてから、2 と同じように読み直させる。急がなければ、古い行は残したままでよい（鍵の印は 16 個まで持てる）。
 
 - 読み直しで読めない・形が違うときは、前の鍵のまま続ける（`PSEUDONYM_KEYS_LOAD_ERR`、ERROR。`*_RELOAD_ERR` という名前ではない）。同じ鍵の印が 2 行あるのも誤りになる。`SIGHUP` の前に `pseudonym-key check` で確かめる。
-- 鍵の印は 0〜15 の 16 個で、仮名の中に書いてある。**使い回すのは、その印の古い行を消した後**（1 つのファイルに同じ印は書けない）。期限の内に消すと、その鍵の仮名を持つ端末は 13.7 の「読めない仮名」になる。
-- `RADIUS_PSEUDONYM_MAX_AGE=0`（期限なし）では、古い鍵の仮名がいつまでも有効なので、古い行を消せる時が来ない（消すと 13.7 になる）。鍵を入れ替えるつもりなら期限を付ける。
+- 鍵の印は 0〜15 の 16 個で、仮名の中に書いてある。**使い回すのは、その印の古い行を消した後**（1 つのファイルに同じ印は書けない）。その鍵の仮名を持つ端末が残っているうちに消すと、その端末は 13.7 の「読めない仮名」になる（`reason` は `unknown_key`）。
+- 仮名には時間の期限がない（`RADIUS_PSEUDONYM_MAX_AGE` の既定は `0`）ので、古い行を消してよい時は、時間ではなく、4 の「届かなくなった」で決める。しばらくつながなかった端末が古い鍵の仮名を持って戻ってくることがある。既定の設定の端末は、永続 ID を求めれば返すので、そのままフル認証で通る。**永続 ID を返さない設定の端末は、古い行を消すと戻れなくなる**（13.7。端末の側で設定を変えるまでつながらない）。
+- 時間で読めなくしたいとき（決まった期間の後は必ず永続 ID から始めさせたいなど）は、`RADIUS_PSEUDONYM_MAX_AGE` に時間を決める。過ぎた仮名は `expired` で読めない扱いになり、上と同じことが、その時間ごとに起きる。
 - 鍵のファイルはディレクトリごとマウントしているので、その場で書き換えても、置き換えても、読み直しで新しい中身を読む（ピンのファイルと違い、置き換えの後にコンテナを作り直さなくてよい）。
 - auth だけに読み直させると、acct は新しい鍵の仮名を読めない（User-Name が仮名の Accounting で、IMSI を決められないことがある。6.3）。必ず両方に送る。
-- 鍵が漏れた疑いがあって急ぐときは、新しい鍵を足して古い行をすぐに消す。発行済みの仮名はすべて読めなくなり（13.7）、古い鍵で包んだ文脈は開けずにフル認証になる。
+- 鍵が漏れた疑いがあって急ぐときは、新しい鍵を足して古い行をすぐに消す。発行済みの仮名はすべて読めなくなり（13.7）、古い鍵で包んだ文脈は開けずにフル認証になる。既定の設定の端末は永続 ID を返してフル認証で通るが、永続 ID を返さない設定の端末は戻れなくなる（端末の側で設定を変えてもらう案内が要る。13.7 のログで見つける）。
 
 ### 13.4 鍵を保管する
 
@@ -514,20 +523,49 @@ Valkey のデータの形を変える版では、その版の README と設計�
 
 ### 13.7 読めない仮名と、永続 ID を返さない端末
 
-auth は、読めない仮名を受けると、永続 ID を求める（AT_PERMANENT_ID_REQ。ログは `PSEUDONYM_UNREADABLE` と `EAP_PERMANENT_ID_REQUESTED`）。端末が永続 ID を返せば、フル認証で通り、新しい仮名を渡す。
+auth は、読めない仮名を受けると、永続 ID を求める（AT_PERMANENT_ID_REQ。ログは `PSEUDONYM_UNREADABLE` と `EAP_PERMANENT_ID_REQUESTED`）。端末が永続 ID を返せば、フル認証で通り、新しい仮名を渡す。実機 2 種での確かめ（2026-12-06。hostapd を相手にした端末の素の動き）では、既定の設定の端末は 2 種とも永続 ID を返した。
 
 | 読めない理由（`reason`） | 起きる時 |
 |---|---|
-| `expired` | 発行から `RADIUS_PSEUDONYM_MAX_AGE` を過ぎた（しばらくつながなかった端末） |
 | `unknown_key` | 仮名の鍵の印に当たる行が鍵のファイルにない（古い行を消した、鍵のファイルを作り直した） |
 | `no_keys` | auth が鍵を読み込んでいない（`none` で鍵のファイルがない） |
-| `invalid`・`format` | 戻した中身が IMSI の形でない・仮名の形でない（ほかの鍵の仮名、ほかのネットワークの仮名、でたらめな値） |
+| `invalid`・`format` | 戻した中身が IMSI の形でない・仮名の形でない（ほかの鍵の仮名、ほかの EAP サーバーが渡した仮名、でたらめな値） |
+| `expired` | `RADIUS_PSEUDONYM_MAX_AGE` に 0 以外を設定したときだけ。発行からその時間を過ぎた（既定の `0` では出ない）。鍵では戻せているので、ログに `imsi`・`key_indicator`・`issued_at` も出る |
 
-**端末の作りによっては、永続 ID の求めに応じない**（規格は、仮名を持つ端末が永続 ID を出すのを断ることを認めている。RFC 4187 §4.1.6）。その端末は、仮名を読めないとつながらない（auth のログは、求めた後に仮名が返れば `EAP_IDENTITY_INVALID`、端末が誤りを返せば `EAP_CLIENT_ERROR`。応答がなければ何も出ない）。
+- 仮名は時間では読めなくならない（既定）。読めなくなるのは、鍵の行を消したときと、鍵のファイルを失ったときだけ。
+- ほかの EAP サーバーが渡した仮名を持ったままの端末が来ることがある（前に別のサーバーで同じ SIM を使っていた端末など。形が違うので `format`）。これは発行の設定（`none` を含む）に関わらず起きる。
 
-- 直し方は端末の側で、その Wi-Fi のネットワークの設定を削除して入れ直す（端末が持っている仮名を捨てさせる）。入れ直すと、永続 ID から始まる。サーバーの側から、端末が持っている仮名を捨てさせる方法はない。
-- 起こさないために: 鍵のファイルを失わない（13.4）。古い鍵の行は、仮名の期限が過ぎてから消す（13.3）。仮名の期限は、端末がつながない期間より十分に長くする。仮名を渡した後に、仮名を読めない版や設定（鍵のファイルを消す、前の版に戻す）にしない。
-- 仮名を渡し始める前に、使う端末が永続 ID の求めに応じるかを確かめておくとよい（`RADIUS_IDENTITY_ISSUE` の既定の `none` は今の値で、実機での確かめの後に改めて決める）。
+**永続 ID を返さない端末**: 規格は、仮名を持つ端末が永続 ID を出すのを断ることを認めている（RFC 4187 §4.1.6）。端末の OS によっては、「仮の ID を使えるときは実際の ID をサーバーに返さない」に当たる設定がある（確かめた OS では既定はオフ）。実機で確かめた動きは次のとおり。
+
+- その設定をオンにした端末は、仮名を読めないと、AT_PERMANENT_ID_REQ に AKA-Client-Error（誤りの番号 0）を返す。auth は拒否する。
+- 端末の自動のつなぎ直しは 2 回で止まる。手でつなぎ直しても、**Wi-Fi のネットワークの設定を削除して登録し直しても、同じ仮名を出して同じ結果になる**（確かめた OS は、仮名をネットワークの設定ではなく SIM の側に持つ。再起動の後も再認証 ID を保っていたので、仮名も残ると見ている）。
+- 利用者に見えるのは「接続できませんでした」だけで、理由は分からない。
+- **その設定をオフに戻すと、永続 ID を返してつながる**（新しい仮名を受け取る）。
+
+サーバーの側では救えない（読めない仮名から加入者を知る方法がなく、端末が持っている仮名を捨てさせる方法もない）。運用者がログで見つけて、利用者に案内する。
+
+- 見つけ方: auth のログの `EAP_CLIENT_ERROR`（WARN）で、`requested` が `permanent_id` のもの。永続 ID を返さない設定の端末が、読めない仮名のまま断った、と読める。同じ `trace_id` の直前に `PSEUDONYM_UNREADABLE`（`reason`）と `EAP_PERMANENT_ID_REQUESTED` がある。
+
+  ```bash
+  zcat -f logs_on_host/auth.log* | jq -c 'select(.event_id == "EAP_CLIENT_ERROR" and .requested == "permanent_id")'
+  ```
+
+- 誰の端末か: `EAP_CLIENT_ERROR` の `identity` が、端末が出していた仮名。auth が渡した仮名なら、`PSEUDONYM_ISSUED` の `next_pseudonym` をその値（`@` より前）で探すと IMSI が分かる（13.8。ノードのログは 2 週間なので、古いものは取り出してあるログで探す）。`nas_identifier` で、どの AP かが分かる。`imsi` は、期限（0 以外を設定したとき）を過ぎた仮名のときだけ入る。ほかの EAP サーバーの仮名や、鍵を失った後の仮名からは、IMSI は分からない（AP の場所と時刻から利用者を当たる）。
+- 直し方（端末の側）: その設定をオフにする。確かめたのは、これで直ること。ネットワークの設定の削除と登録し直しは、確かめた OS では効かなかった（仮名が消えない。削除で直る端末があるかは確かめていない）。
+- 端末が、求めた後にまた仮名を返したときは `EAP_IDENTITY_INVALID`（`identity_type` が `pseudonym`）で拒否になる。応答がなければ何も出ない。扱いは同じ。
+
+起こさないために:
+
+- 鍵のファイルを失わない（13.4）。
+- 鍵は定期には入れ替えない。古い鍵の行は、その鍵の仮名が届かなくなったのを確かめてから消す（13.3）。急がなければ残す。
+- `RADIUS_PSEUDONYM_MAX_AGE` は既定の `0`（期限なし）のままにする。
+- 仮名を渡した後に、仮名を読めない版や設定（鍵のファイルを消す、前の版に戻す）にしない。`RADIUS_IDENTITY_ISSUE` を `none` に戻すのはよい（鍵のファイルがあれば、発行済みの仮名は読める。13.5）。
+- 仮名を渡し始める前に、使う端末が永続 ID の求めに応じるか（その設定がどうなっているか）を確かめておくとよい。
+
+そのほか:
+
+- Wi-Fi を切って入れ直しただけでは、認証（EAP）は起きないことがある（AP が前の認証の鍵を覚えている）。端末が ID を出すのは、AP が認証し直させたとき（Session-Timeout など）。確かめるときは、ルールの `sessionTimeout` を短くするか、AP の側で認証し直させる。
+- 端末によっては、再起動をまたいで再認証 ID を保つ（再起動の後の最初の接続が高速再認証になる）。再起動や SIM の抜き差しで永続 ID に戻る端末もある。
 - 再認証 ID は、文脈がなくても困らない。auth は仮名か永続 ID を求め（AT_FULLAUTH_ID_REQ。`EAP_FULLAUTH_ID_REQUESTED`）、それでも再認証 ID が返れば永続 ID を求める。
 - 公開鍵で暗号化された永続 ID（IMSI を隠す仕組み）には対応していない。受けたら `EAP_IDENTITY_ENCRYPTED`（WARN）を出して拒否する。
 
@@ -538,12 +576,13 @@ auth のログ（`logs_on_host/auth.log`）。項目の詳細は D-04、調べ�
 | `event_id` | レベル | 内容 |
 |---|---|---|
 | `PSEUDONYM_ISSUED` | INFO | 次の仮名を渡した（`imsi`・`next_pseudonym`・`key_indicator`）。フル認証の Challenge を送るとき |
-| `PSEUDONYM_ACCEPTED` | INFO | 仮名を IMSI に戻した（`imsi`・`identity`・`key_indicator`・`issued_at`）。この後はフル認証 |
-| `PSEUDONYM_UNREADABLE` | INFO | 仮名を読めず、永続 ID を求める（`reason` は 13.7 の表） |
+| `PSEUDONYM_ACCEPTED` | INFO | 仮名を IMSI に戻した（`imsi`・`identity`・`key_indicator`・`issued_at`）。この後はフル認証。`key_indicator` は、古い鍵の仮名がまだ届いているかの確かめに使う（13.3） |
+| `PSEUDONYM_UNREADABLE` | INFO | 仮名を読めず、永続 ID を求める（`reason` は 13.7 の表。`identity`）。`reason` が `expired` のときだけ、鍵で戻せた `imsi`・`key_indicator`・`issued_at` も出る |
 | `PSEUDONYM_ISSUE_ERR`・`REAUTH_ISSUE_ERR` | WARN | 次の仮名・再認証 ID を作れなかった（渡さずに認証は続ける） |
 | `EAP_PERMANENT_ID_REQUESTED`・`EAP_FULLAUTH_ID_REQUESTED` | INFO | 端末に永続 ID を・仮名か永続 ID を求めた（`identity_type` は受けた ID の種類） |
 | `EAP_IDENTITY_INVALID` | WARN | 求めた種類の ID が返らなかった、ID の形が違う（拒否） |
 | `EAP_IDENTITY_ENCRYPTED` | WARN | 公開鍵で暗号化された永続 ID を受けた（拒否） |
+| `EAP_CLIENT_ERROR` | WARN | 端末が AKA-Client-Error を返した（拒否）。`requested` は、その前に端末へ何を求めていたか: `permanent_id`（永続 ID。AT_PERMANENT_ID_REQ）・`fullauth_id`（仮名か永続 ID。AT_FULLAUTH_ID_REQ）・`challenge`（フル認証の Challenge）・`reauthentication`（高速再認証）。ほかに `imsi`（分かっていれば）、`nas_identifier`、`error_code`（端末の誤りの番号。あるとき）、`identity`（ID を求める前に端末が出していた ID。あるとき）。`requested` が `permanent_id` なら、永続 ID を返さない設定の端末（13.7） |
 | `REAUTH_ISSUED` | INFO | 次の再認証 ID を渡し、文脈を置いた（`imsi`・`next_reauth_id`・`counter`・`reauth_count`）。Access-Accept のとき |
 | `REAUTH_STARTED` | INFO | 高速再認証の要求を送った |
 | `REAUTH_SUCCESS` | INFO | 高速再認証の Access-Accept（項目は `AUTH_SUCCESS` と同じ）。利用の集計は `reauthOk` |
