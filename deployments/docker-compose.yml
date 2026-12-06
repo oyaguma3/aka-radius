@@ -53,7 +53,7 @@ services:
       # 鍵のファイルは SIGHUP で読み直す。次の ID を渡す設定（none 以外）で鍵のファイルがなければ起動しない
       RADIUS_IDENTITY_ISSUE: ${RADIUS_IDENTITY_ISSUE:-none}
       RADIUS_PSEUDONYM_KEYS_FILE: /etc/aka-radius/pseudonym/keys
-      RADIUS_PSEUDONYM_MAX_AGE: ${RADIUS_PSEUDONYM_MAX_AGE:-720h}
+      RADIUS_PSEUDONYM_MAX_AGE: ${RADIUS_PSEUDONYM_MAX_AGE:-0}
       # 高速再認証の回数の上限と、フル認証からの期限（MVP の設計概要 §8.6）
       RADIUS_REAUTH_MAX_COUNT: ${RADIUS_REAUTH_MAX_COUNT:-32}
       RADIUS_REAUTH_MAX_AGE: ${RADIUS_REAUTH_MAX_AGE:-24h}

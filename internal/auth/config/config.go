@@ -46,7 +46,7 @@ type Config struct {
 	// PseudonymKeysFile は仮名の鍵のファイル（RADIUS_PSEUDONYM_KEYS_FILE、既定 /etc/aka-radius/pseudonym/keys）。
 	// なければ仮名を読まない（発行する設定でなければ起動する）
 	PseudonymKeysFile string
-	// PseudonymMaxAge は仮名の期限（RADIUS_PSEUDONYM_MAX_AGE、既定 720h。0 は期限なし）
+	// PseudonymMaxAge は仮名の期限（RADIUS_PSEUDONYM_MAX_AGE、既定 0 = 期限なし。鍵で戻せる仮名は発行からの時間によらず受ける）
 	PseudonymMaxAge time.Duration
 	// ReauthMaxCount は、1 回のフル認証の後に続けて行える高速再認証の回数（RADIUS_REAUTH_MAX_COUNT、既定 32）
 	ReauthMaxCount int
@@ -84,7 +84,7 @@ func Load() (*Config, error) {
 		IdentityIssue:     IdentityIssue(envconf.String("RADIUS_IDENTITY_ISSUE", string(IssueNone))),
 		PseudonymKeysFile: envconf.String("RADIUS_PSEUDONYM_KEYS_FILE", "/etc/aka-radius/pseudonym/keys"),
 	}
-	if cfg.PseudonymMaxAge, err = envconf.Duration("RADIUS_PSEUDONYM_MAX_AGE", 720*time.Hour, 0, 87600*time.Hour); err != nil {
+	if cfg.PseudonymMaxAge, err = envconf.Duration("RADIUS_PSEUDONYM_MAX_AGE", 0, 0, 87600*time.Hour); err != nil {
 		return nil, err
 	}
 	if cfg.StampVendorID, cfg.StampVendorType, err = envconf.StampVendor(); err != nil {
