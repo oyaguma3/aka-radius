@@ -69,9 +69,14 @@ func (e *EngineImpl) storeReauthContext(ctx context.Context, traceID string, eap
 		c.Count = eapCtx.ReauthCount + 1
 		c.FullAuthAt = time.Unix(eapCtx.FullAuthAt, 0)
 	}
+	ttl := c.FullAuthAt.Add(e.cfg.ReauthMaxAge).Sub(now)
+	if ttl < time.Second {
+		// 期限まで残りがない。文脈を置かない（端末が持つ再認証 ID は、次に使うとフル認証になる）
+		return
+	}
 	err := errors.Join(err1, err2, err3)
 	if err == nil {
-		err = e.reauth.Put(ctx, c, c.FullAuthAt.Add(e.cfg.ReauthMaxAge).Sub(now), now)
+		err = e.reauth.Put(ctx, c, ttl, now)
 	}
 	if err != nil {
 		slog.Warn("高速再認証の文脈を置けない（次はフル認証になる）",
@@ -86,7 +91,7 @@ func (e *EngineImpl) storeReauthContext(ctx context.Context, traceID string, eap
 		"event_id", "REAUTH_ISSUED",
 		"trace_id", traceID,
 		"imsi", e.maskIMSI(eapCtx.IMSI),
-		"next_reauth_id", c.ID,
+		"next_reauth_id", e.maskUserName(c.ID),
 		"counter", c.Counter,
 		"reauth_count", c.Count,
 	)
@@ -157,6 +162,14 @@ func (e *EngineImpl) startReauth(ctx context.Context, req *eap.Request, identifi
 		// 上限に達する回には次の再認証 ID を渡さない（その次はフル認証）
 		if nextID, err = e.newReauthID(identity, e.pseudonyms.Current()); err == nil {
 			inner = append(inner, &eapaka.AtNextReauthId{Identity: nextID + "@" + identity.Realm})
+		} else {
+			// 次の再認証 ID を渡さずに続ける（この再認証は通す。その次はフル認証になる）
+			slog.Warn("次のIDを作れない（渡さずに続ける）",
+				"event_id", "REAUTH_ISSUE_ERR",
+				"trace_id", traceID,
+				"imsi", e.maskIMSI(rc.IMSI),
+				"error", err,
+			)
 		}
 	}
 	encrypted, err := eapaka.EncryptAttributes(rc.KEncr, iv, inner)
@@ -282,7 +295,7 @@ func (e *EngineImpl) handleReauthResponse(ctx context.Context, req *eap.Request,
 	}
 
 	if tooSmall {
-		// 端末が、カウンターが小さすぎる（前に使った値以下）と答えた。同じ会話でフル認証にする（RFC 4187 §5.4.2）。
+		// 端末が、カウンターが小さすぎる（前に使った値以下）と答えた。同じ会話でフル認証にする（RFC 4187 §5.5）。
 		// 鍵の導出に使う Identity は、この会話で端末が送った ID（再認証 ID）のまま
 		slog.Info("高速再認証をせず、フル認証にする",
 			"event_id", "REAUTH_FALLBACK",

@@ -742,7 +742,7 @@ func (e *EngineImpl) nextIdentities(traceID string, identity *eap.ParsedIdentity
 			"event_id", "PSEUDONYM_ISSUED",
 			"trace_id", traceID,
 			"imsi", e.maskIMSI(identity.IMSI),
-			"next_pseudonym", nextPseudonym,
+			"next_pseudonym", e.maskUserName(nextPseudonym),
 			"key_indicator", keys.Issuing(),
 		)
 	}
@@ -1041,16 +1041,19 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 		return e.buildReject(pkt.Identifier)
 	}
 
-	// Identity情報復元（鍵導出には、判定のときに保存した端末の Identity を使う）
-	identity := &eap.ParsedIdentity{
-		Raw:     eapCtx.Identity,
-		IMSI:    eapCtx.IMSI,
-		EAPType: eapCtx.EAPType,
-		Type:    eap.IdentityTypePermanentAKA,
+	// Identity情報復元（鍵導出には、判定のときに保存した端末の Identity を使う。永続 ID・仮名・再認証 ID のどれでもよい。
+	// 次の再認証 ID に付ける realm もここから取る）
+	identity, err := eap.ParseIdentity(eapCtx.Identity)
+	if err != nil {
+		slog.Error("EAPコンテキストのIdentityが不正",
+			"event_id", "EAP_CTX_INVALID",
+			"trace_id", traceID,
+			"imsi", maskedIMSI,
+		)
+		_ = e.ctxStore.Delete(ctx, traceID)
+		return e.buildReject(pkt.Identifier)
 	}
-	if eapCtx.EAPType == eapaka.TypeAKAPrime {
-		identity.Type = eap.IdentityTypePermanentAKAPrime
-	}
+	identity.IMSI = eapCtx.IMSI
 
 	// 新しい鍵導出
 	keys := deriveKeys(identity, vecResp)

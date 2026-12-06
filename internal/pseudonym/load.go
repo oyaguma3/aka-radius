@@ -31,7 +31,8 @@ func LoadInto(keys *Holder, file string, required bool, eventID string) bool {
 		)
 		return true
 	default:
-		slog.Error("仮名の鍵の読み込み失敗（前の鍵のまま続ける）",
+		// 読み直しなら前の鍵のまま続く。起動のときは、呼び出し側が起動をやめるかを決める
+		slog.Error("仮名の鍵の読み込み失敗",
 			"event_id", "PSEUDONYM_KEYS_LOAD_ERR",
 			"pseudonym_keys_file", file,
 			"required", required,

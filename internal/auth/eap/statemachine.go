@@ -22,7 +22,7 @@ type StateEvent string
 // EAP認証イベントの定数（16イベント）
 const (
 	EventPermanentIdentity   StateEvent = "PERMANENT_IDENTITY"   // 永続ID受信（'0','6'）
-	EventPseudonymIdentity   StateEvent = "PSEUDONYM_IDENTITY"   // 仮名/再認証ID受信（'2','4','7','8'）
+	EventPseudonymIdentity   StateEvent = "PSEUDONYM_IDENTITY"   // 読めない仮名か、文脈のない再認証 ID を受けて、ID を求める（'2','4','7','8'）
 	EventUnsupportedIdentity StateEvent = "UNSUPPORTED_IDENTITY" // 非対応ID（EAP-SIM: '1','3','5'）
 	EventInvalidIdentity     StateEvent = "INVALID_IDENTITY"     // 不正形式
 	EventVectorRequest       StateEvent = "VECTOR_REQUEST"       // Vector Gateway呼び出し開始
@@ -109,6 +109,7 @@ var validStates = map[EAPState]struct{}{
 	StateWaitingVector:    {},
 	StateChallengeSent:    {},
 	StateResyncSent:       {},
+	StateReauthSent:       {},
 	StateSuccess:          {},
 	StateFailure:          {},
 }

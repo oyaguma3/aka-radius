@@ -109,6 +109,33 @@
             },
             "http_status": {
                 "kind": "integer"
+            },
+            "identity": {
+                "kind": "string"
+            },
+            "identity_type": {
+                "kind": "string"
+            },
+            "next_pseudonym": {
+                "kind": "string"
+            },
+            "next_reauth_id": {
+                "kind": "string"
+            },
+            "key_indicator": {
+                "kind": "integer"
+            },
+            "issued_at": {
+                "kind": "string"
+            },
+            "counter": {
+                "kind": "integer"
+            },
+            "reauth_count": {
+                "kind": "integer"
+            },
+            "identity_issue": {
+                "kind": "string"
             }
         },
         "sample": [

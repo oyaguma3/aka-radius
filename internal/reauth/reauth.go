@@ -57,7 +57,7 @@ type Context struct {
 	ReauthKey []byte
 	KEncr     []byte
 	KAut      []byte
-	// Counter は次の再認証で使うカウンター（フル認証の後は 1。RFC 4187 §5.2）
+	// Counter は次の再認証で使うカウンター（フル認証の後は 1。RFC 4187 §5.1）
 	Counter uint16
 	// Count はフル認証の後に済んだ再認証の回数
 	Count int

@@ -521,3 +521,55 @@ func TestEngine_ReauthAfterPseudonym(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// 再同期の後の Challenge でも、次の再認証 ID に端末の ID の realm が付き、その ID で文脈が置かれる。
+func TestEngine_ReauthIssueAfterResync(t *testing.T) {
+	env, rs := reauthEnv(t)
+	identity := "0" + testIMSI + testRealm
+	env.startChallenge(t, identity)
+	res := env.eng.Process(t.Context(), env.request(identity,
+		akaMsg(2, eapaka.TypeAKA, eapaka.SubtypeSynchronizationFailure, &eapaka.AtAuts{Auts: make([]byte, 14)}), testTraceID))
+	if res.Action != eap.ActionChallenge {
+		t.Fatalf("result = %+v, want a new Challenge", res)
+	}
+	k := eapaka.DeriveKeysAKA(identity, testCK, testIK)
+	_, inner := decryptInner(t, res.EAPMessage, k.K_encr, k.K_aut)
+	var next string
+	for _, a := range inner {
+		if r, ok := a.(*eapaka.AtNextReauthId); ok {
+			next = r.Identity
+		}
+	}
+	user, realm, ok := strings.Cut(next, "@")
+	if !ok || "@"+realm != testRealm || len(user) != reauth.IDLength {
+		t.Fatalf("next reauth id after the resync = %q, want <23 characters>%s", next, testRealm)
+	}
+	res = env.eng.Process(t.Context(), env.request(identity, challengeResp(t, 3, eapaka.TypeAKA, k.K_aut, testXRES), testTraceID))
+	if res.Action != eap.ActionAccept {
+		t.Fatalf("result = %+v, want Accept", res)
+	}
+	if c := rs.only(t); c.ID != user {
+		t.Fatalf("context id = %q, want %q", c.ID, user)
+	}
+}
+
+// 期限まで残りがなければ、文脈を置かず、渡したというログも出さない。
+func TestEngine_ReauthNoContextAtTheEndOfLife(t *testing.T) {
+	logs := captureLogs(t)
+	env, rs := reauthEnv(t)
+	p, id := fullAuth(t, env, eapaka.TypeAKA)
+	_, _, nonce, next := reauthRequest(t, env, p, id)
+	if next == "" {
+		t.Fatal("no next reauth id")
+	}
+	// 要求と応答の間に期限が来た
+	env.eng.now = func() time.Time { return testPseudonymNow.Add(24 * time.Hour) }
+	logs.Reset()
+	res := env.eng.Process(t.Context(), env.request(id, reauthResp(t, p, 6, 1, nonce, false), testTraceID))
+	if res.Action != eap.ActionAccept {
+		t.Fatalf("result = %+v, want Accept", res)
+	}
+	if len(rs.m) != 0 || strings.Contains(logs.String(), "REAUTH_ISSUED") {
+		t.Fatalf("a context was stored or REAUTH_ISSUED was logged at the end of the lifetime")
+	}
+}
