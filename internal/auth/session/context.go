@@ -23,6 +23,10 @@ type EAPContext struct {
 	PermanentIDRequested bool   `redis:"permanent_id_requested"`
 	// FullAuthIDRequested は、AT_FULLAUTH_ID_REQ で仮名か永続 ID を求めたか（再認証 ID を受けたとき）
 	FullAuthIDRequested bool `redis:"fullauth_id_requested"`
+	// AskedIdentity・AskedIMSI は、AKA-Identity で ID を求める前に端末が出していた Identity と、
+	// それが期限を過ぎた仮名だったときに戻せた IMSI。端末が求めに応じなかったときのログに出すだけで、判定には使わない
+	AskedIdentity string `redis:"asked_identity"`
+	AskedIMSI     string `redis:"asked_imsi"`
 	// Identity は鍵の導出に使う端末の Identity（最後の AT_IDENTITY か EAP-Response/Identity。RFC 4187 §7）
 	Identity string `redis:"identity"`
 	// TenantID・RuleIndex は、ベクターを取る前の判定で使った刻印のテナントと、採ったルールの番号（MVP の設計概要 §6.1）

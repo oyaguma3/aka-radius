@@ -258,7 +258,18 @@ func (e *EngineImpl) openPseudonym(traceID string, identity *eap.ParsedIdentity)
 		}
 		switch {
 		case errors.Is(err, pseudonym.ErrExpired):
-			reason = "expired"
+			// 鍵では戻せている。認証には使わず、誰の仮名だったかをログに残す
+			identity.StaleIMSI = opened.IMSI
+			slog.Info("仮名の期限が過ぎている（永続IDを求める）",
+				"event_id", "PSEUDONYM_UNREADABLE",
+				"trace_id", traceID,
+				"reason", "expired",
+				"identity", e.maskUserName(identity.Raw),
+				"imsi", e.maskIMSI(opened.IMSI),
+				"key_indicator", opened.Indicator,
+				"issued_at", opened.IssuedAt.UTC().Format(time.RFC3339),
+			)
+			return false
 		case errors.Is(err, pseudonym.ErrUnknownKey):
 			reason = "unknown_key"
 		case errors.Is(err, pseudonym.ErrInvalid):
@@ -274,6 +285,40 @@ func (e *EngineImpl) openPseudonym(traceID string, identity *eap.ParsedIdentity)
 		"identity", e.maskUserName(identity.Raw),
 	)
 	return false
+}
+
+// logClientError は、端末の AKA-Client-Error をログに出す。
+// requested は、その前に端末へ何を求めていたか（permanent_id は AT_PERMANENT_ID_REQ、fullauth_id は AT_FULLAUTH_ID_REQ、
+// challenge はフル認証の Challenge、reauthentication は高速再認証）。permanent_id のときは、永続 ID を返さない設定の端末が、
+// 読めない仮名のまま求めを断ったことを表す（MVP の設計概要 §8.5。端末は自分では戻らない）。
+func (e *EngineImpl) logClientError(req *eap.Request, traceID string, eapCtx *session.EAPContext, pkt *eapaka.Packet) {
+	requested := "challenge"
+	switch {
+	case eap.EAPState(eapCtx.Stage) == eap.StateWaitingIdentity && eapCtx.PermanentIDRequested:
+		requested = "permanent_id"
+	case eap.EAPState(eapCtx.Stage) == eap.StateWaitingIdentity:
+		requested = "fullauth_id"
+	case eap.EAPState(eapCtx.Stage) == eap.StateReauthSent:
+		requested = "reauthentication"
+	}
+	imsi := eapCtx.IMSI
+	if imsi == "" {
+		imsi = eapCtx.AskedIMSI
+	}
+	attrs := []any{
+		"event_id", "EAP_CLIENT_ERROR",
+		"trace_id", traceID,
+		"imsi", e.maskIMSI(imsi),
+		"requested", requested,
+		"nas_identifier", req.NASIdentifier,
+	}
+	if code, ok := eap.GetAttribute[*eapaka.AtClientErrorCode](pkt); ok {
+		attrs = append(attrs, "error_code", code.Code)
+	}
+	if eapCtx.AskedIdentity != "" {
+		attrs = append(attrs, "identity", e.maskUserName(eapCtx.AskedIdentity))
+	}
+	slog.Warn("Client-Error受信", attrs...)
 }
 
 // logIdentityMismatch は、EAP の Identity と RADIUS の User-Name が違うときにログに出す（判定には EAP の側を使う）。
@@ -326,9 +371,11 @@ func (e *EngineImpl) requestIdentity(ctx context.Context, req *eap.Request, iden
 	var err error
 	if ctxExists {
 		err = e.ctxStore.Update(ctx, req.TraceID, map[string]any{
-			"stage":    string(eap.StateWaitingIdentity),
-			"eap_type": identity.EAPType,
-			flag:       true,
+			"stage":          string(eap.StateWaitingIdentity),
+			"eap_type":       identity.EAPType,
+			flag:             true,
+			"asked_identity": identity.Raw,
+			"asked_imsi":     identity.StaleIMSI,
 		})
 	} else {
 		err = e.ctxStore.Create(ctx, req.TraceID, &session.EAPContext{
@@ -336,6 +383,8 @@ func (e *EngineImpl) requestIdentity(ctx context.Context, req *eap.Request, iden
 			EAPType:              identity.EAPType,
 			PermanentIDRequested: want == eap.RequestPermanentID,
 			FullAuthIDRequested:  want == eap.RequestFullAuthID,
+			AskedIdentity:        identity.Raw,
+			AskedIMSI:            identity.StaleIMSI,
 		})
 	}
 	if err != nil {
@@ -783,11 +832,7 @@ func (e *EngineImpl) handleSubsequent(ctx context.Context, req *eap.Request, tra
 		return e.buildReject(pkt.Identifier)
 
 	case eapaka.SubtypeClientError:
-		slog.Warn("Client-Error受信",
-			"event_id", "EAP_CLIENT_ERROR",
-			"trace_id", traceID,
-			"imsi", e.maskIMSI(eapCtx.IMSI),
-		)
+		e.logClientError(req, traceID, eapCtx, pkt)
 		_ = e.ctxStore.Delete(ctx, traceID)
 		return e.buildReject(pkt.Identifier)
 

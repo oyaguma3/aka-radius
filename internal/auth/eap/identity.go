@@ -27,6 +27,8 @@ type ParsedIdentity struct {
 	Raw     string       // 元のIdentity文字列
 	Realm   string       // @以降の部分
 	EAPType uint8        // eapaka.TypeAKA(23) or eapaka.TypeAKAPrime(50)
+	// StaleIMSI は、期限を過ぎた仮名から戻した IMSI（ログに残すだけ。判定と認証には使わない）
+	StaleIMSI string
 }
 
 // ParseIdentity はIdentity文字列を解析してParsedIdentityを返す

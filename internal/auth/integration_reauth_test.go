@@ -176,3 +176,53 @@ func TestIntegration_PseudonymAndFastReauth(t *testing.T) {
 		t.Fatal("AT_FULLAUTH_ID_REQ is missing")
 	}
 }
+
+// 本物の UDP と Valkey（miniredis）で、読めない仮名 → 永続 ID の要求 → 端末が AKA-Client-Error で断る → 拒否、を通す。
+// 断られたときのログに出すために、端末が出していた仮名を会話の状態に持っていることも確かめる。
+func TestIntegration_PermanentIDRefused(t *testing.T) {
+	ring, err := pseudonym.Parse(strings.NewReader("1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := &pseudonym.Holder{}
+	keys.Store(ring)
+	env := startAuthWith(t, func(cfg *config.Config) { cfg.IdentityIssue = config.IssueBoth }, keys)
+
+	// ほかのサーバーが渡した仮名（形が違うので読めない）
+	foreign := "2" + strings.Repeat("ab", 10) + itRealm
+	resp := env.exchange(t, foreign, identityMessage(1, foreign), nil)
+	if resp.Code != radius.CodeAccessChallenge {
+		t.Fatalf("response = %v, want Access-Challenge", resp.Code)
+	}
+	req := eapOf(t, resp)
+	if req.Subtype != eapaka.SubtypeIdentity {
+		t.Fatalf("subtype = %d, want Identity", req.Subtype)
+	}
+	if _, ok := req.Attributes[0].(*eapaka.AtPermanentIdReq); !ok || len(req.Attributes) != 1 {
+		t.Fatalf("attributes = %v, want AT_PERMANENT_ID_REQ only", req.Attributes)
+	}
+	state, err := rfc2865.State_Lookup(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := env.mr.HGet("eap:"+string(state), "asked_identity"); got != foreign {
+		t.Fatalf("asked_identity = %q, want %q", got, foreign)
+	}
+
+	refusal := &eapaka.Packet{Code: eapaka.CodeResponse, Identifier: req.Identifier, Type: eapaka.TypeAKA,
+		Subtype: eapaka.SubtypeClientError, Attributes: []eapaka.Attribute{&eapaka.AtClientErrorCode{Code: 0}}}
+	msg, err := refusal.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp = env.exchange(t, foreign, msg, state)
+	if resp.Code != radius.CodeAccessReject {
+		t.Fatalf("response = %v, want Access-Reject", resp.Code)
+	}
+	if env.mr.Exists("eap:" + string(state)) {
+		t.Fatal("the EAP context was not deleted")
+	}
+	if n := len(env.fake.Vectors()); n != 0 {
+		t.Fatalf("the source was called %d times", n)
+	}
+}

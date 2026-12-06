@@ -250,6 +250,56 @@ func TestEngine_PseudonymUnreadable(t *testing.T) {
 	}
 }
 
+// 期限を決めていなければ（既定）、鍵で戻せる仮名は発行からの時間によらず受ける。
+func TestEngine_PseudonymNoExpiry(t *testing.T) {
+	old, _ := keyring(t, testPseudonymKey).Issue(pseudonym.PrefixAKA, testIMSI, testPseudonymNow.Add(-5*365*24*time.Hour))
+	logs := captureLogs(t)
+	env := pseudonymEnv(t, config.IssueBoth)
+	env.eng.cfg.PseudonymMaxAge = 0
+	res := env.eng.Process(t.Context(), env.request("", identityMsg(1, old+testRealm), ""))
+	if res.Action != eap.ActionChallenge || res.IMSI != testIMSI {
+		t.Fatalf("result = %+v, want Challenge", res)
+	}
+	wantLog(t, logs, "PSEUDONYM_ACCEPTED")
+}
+
+// 読めない仮名で永続 ID を求めたのに、端末が AKA-Client-Error で断る（永続 ID を返さない設定の端末）。
+// 拒否し、何を求めていたか・誤りのコード・端末が出していた仮名をログに残す。期限切れの仮名なら IMSI も残す。
+func TestEngine_PermanentIDRefused(t *testing.T) {
+	expired, _ := keyring(t, testPseudonymKey).Issue(pseudonym.PrefixAKA, testIMSI, testPseudonymNow.Add(-72*time.Hour))
+	foreign := "2" + strings.Repeat("ab", 10)
+	for _, tt := range []struct{ name, user, imsi string }{
+		{"期限切れ", expired, testIMSI},
+		{"ほかのサーバーの仮名", foreign, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := pseudonymEnv(t, config.IssueBoth)
+			res := env.eng.Process(t.Context(), env.request("", identityMsg(1, tt.user+testRealm), ""))
+			if got := identityReqKind(t, res); got != "permanent" {
+				t.Fatalf("request = %s, want permanent", got)
+			}
+			logs := captureLogs(t)
+			res = env.eng.Process(t.Context(), env.request("",
+				akaMsg(2, eapaka.TypeAKA, eapaka.SubtypeClientError, &eapaka.AtClientErrorCode{Code: 0}), testTraceID))
+			wantReject(t, res)
+			if len(env.fetcher.reqs) != 0 {
+				t.Fatal("source was called")
+			}
+			wantLog(t, logs, "EAP_CLIENT_ERROR")
+			for _, want := range []string{
+				`"requested":"permanent_id"`,
+				`"error_code":0`,
+				`"identity":"` + tt.user + testRealm + `"`,
+				`"imsi":"` + tt.imsi + `"`,
+			} {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("log does not contain %s: %s", want, logs.String())
+				}
+			}
+		})
+	}
+}
+
 // 再認証 ID で始めると、仮名か永続 ID を求める（AT_FULLAUTH_ID_REQ）。仮名を読めなければ、続けて永続 ID を求める。
 func TestEngine_ReauthIDFallsBackToFullAuth(t *testing.T) {
 	reauthID := "4" + strings.Repeat("r", 22) + testRealm

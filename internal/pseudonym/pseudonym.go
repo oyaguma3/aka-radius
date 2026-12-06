@@ -177,6 +177,7 @@ type Opened struct {
 }
 
 // Open は仮名（@ より前）を IMSI に戻す。maxAge が 0 より大きければ、発行から maxAge を過ぎた仮名を ErrExpired にする。
+// ErrExpired のときも、戻した結果を返す（ログに残すため。呼び出した側は認証に使わない）。
 func (k *Keyring) Open(username string, now time.Time, maxAge time.Duration) (Opened, error) {
 	if len(username) != Length || (username[0] != PrefixAKA && username[0] != PrefixAKAPrime) {
 		return Opened{}, ErrNotPseudonym
@@ -204,10 +205,11 @@ func (k *Keyring) Open(username string, now time.Time, maxAge time.Duration) (Op
 	if issued.After(now.Add(futureSkew)) {
 		return Opened{}, ErrInvalid
 	}
+	opened := Opened{IMSI: imsi, IssuedAt: issued, Indicator: ind}
 	if maxAge > 0 && now.Sub(issued) > maxAge {
-		return Opened{}, ErrExpired
+		return opened, ErrExpired
 	}
-	return Opened{IMSI: imsi, IssuedAt: issued, Indicator: ind}, nil
+	return opened, nil
 }
 
 // packIMSI は 15 桁の IMSI を 8 オクテットに詰める（上の 4 ビットは 1。TS 33.234 §6.4.1 の Compressed IMSI）。

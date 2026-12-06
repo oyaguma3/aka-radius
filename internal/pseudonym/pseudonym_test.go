@@ -106,9 +106,17 @@ func TestOpenRejects(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := k.Open(tt.in, tt.now, tt.maxAge)
+			got, err := k.Open(tt.in, tt.now, tt.maxAge)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			// 期限切れは鍵では戻せているので、誰の仮名かを返す（ログ用）。ほかの誤りでは何も返さない
+			wantIMSI := ""
+			if err == nil || errors.Is(err, ErrExpired) {
+				wantIMSI = testIMSI
+			}
+			if got.IMSI != wantIMSI {
+				t.Errorf("IMSI = %q, want %q", got.IMSI, wantIMSI)
 			}
 		})
 	}

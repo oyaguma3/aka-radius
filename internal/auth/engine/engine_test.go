@@ -66,6 +66,7 @@ func (f *fakeCtxStore) Create(_ context.Context, id string, c *session.EAPContex
 		"imsi": c.IMSI, "stage": c.Stage, "eap_type": c.EAPType, "identity": c.Identity, "source_id": c.SourceID,
 		"tenant_id": c.TenantID, "rule_index": c.RuleIndex, "vlan_id": c.VlanID, "session_timeout": c.SessionTimeout,
 		"permanent_id_requested": c.PermanentIDRequested, "fullauth_id_requested": c.FullAuthIDRequested,
+		"asked_identity": c.AskedIdentity, "asked_imsi": c.AskedIMSI,
 		"k_aut": c.Kaut, "k_encr": c.KEncr, "reauth_key": c.ReauthKey, "next_reauth_id": c.NextReauthID,
 		"counter": c.Counter, "nonce_s": c.NonceS, "reauth_count": c.ReauthCount, "full_auth_at": c.FullAuthAt,
 	}
@@ -96,6 +97,8 @@ func (f *fakeCtxStore) Get(_ context.Context, id string) (*session.EAPContext, e
 	c.MSK, _ = m["msk"].(string)
 	c.PermanentIDRequested, _ = m["permanent_id_requested"].(bool)
 	c.FullAuthIDRequested, _ = m["fullauth_id_requested"].(bool)
+	c.AskedIdentity, _ = m["asked_identity"].(string)
+	c.AskedIMSI, _ = m["asked_imsi"].(string)
 	c.KEncr, _ = m["k_encr"].(string)
 	c.ReauthKey, _ = m["reauth_key"].(string)
 	c.NextReauthID, _ = m["next_reauth_id"].(string)
