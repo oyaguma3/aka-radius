@@ -1,7 +1,7 @@
 # aka-radius 設計概要
 
 - 作成日: 2026-10-25
-- 状態: MVP セット（aka-mvpset）の v1.0.0（タグ `mvpset-v1.0.0`。2026-11）に含まれる版（main）。段階 6 の規模の試験と受入試験の予行を通した（aka-mvpset の概要 §18.14）。段階 6-5 で決めたことは §17.1。経緯: 段階 2（2-1〜2-6）を終えた（2026-10-29）。§18 の確認事項は 2026-10-26 にすべて推奨案で合意した（§3.2 の決定事項 1〜13）。段階 2 で決めたことは §17.1 に記録した。本書は決定事項と段階の記録として残し、今の作りの細部はコード・OpenAPI・運用ガイド・改版した D-文書を正とする（§17.2）。
+- 状態: 仮名と高速再認証を足した版（2026-12。MVP セットの次の版に向けた変更。§8.5・§8.6、決めたことは §17.1 の終わり）。もとは MVP セット（aka-mvpset）の v1.0.0（タグ `mvpset-v1.0.0`。2026-11）に含まれる版。段階 6 の規模の試験と受入試験の予行を通した（aka-mvpset の概要 §18.14）。段階 6-5 で決めたことは §17.1。経緯: 段階 2（2-1〜2-6）を終えた（2026-10-29）。§18 の確認事項は 2026-10-26 にすべて推奨案で合意した（§3.2 の決定事項 1〜13）。段階 2 で決めたことは §17.1 に記録した。本書は決定事項と段階の記録として残し、今の作りの細部はコード・OpenAPI・運用ガイド・改版した D-文書を正とする（§17.2）。
 - 置き場所: 2026-10-27（MVP セットの段階 1）に、aka-mvpset の `docs/nodes/aka-radius.md` から本リポジトリの `docs/design-overview.md` に移した。本PoC の D-文書の体系は履歴ごと引き継ぎ、MVP の変更は本書にまとめる（段階 0 の進め方 S4。§17.2）。
 - 対象: EAP-AKA / EAP-AKA' の RADIUS サーバー aka-radius（もとは eapaka-radius-server-poc。以下「本PoC」）。
 - 関連:
@@ -9,7 +9,7 @@
   - 認証ベクターAPI の契約（以下「契約」）: [av-api-contract.md](https://github.com/oyaguma3/aka-mvpset/blob/main/docs/av-api-contract.md)。とくに §16.2（aka-radius の改修 R1〜R7）
   - 課金レコード: [charging-records.md](https://github.com/oyaguma3/aka-mvpset/blob/main/docs/charging-records.md) §5.2・§8.1（利用の集計）
   - aka-vecgen の設計概要: aka-vecgen の [`docs/design-overview.md`](https://github.com/oyaguma3/aka-vecgen/blob/main/docs/design-overview.md)（状態の値と口、管理クライアントのピン、監査ログの書き出しをそろえる）
-  - 本PoC: D-01（設計仕様書）、D-02（Valkey のデータ）、D-04（ログ）、D-08（インフラと運用）、D-09（auth-server）、D-10（acct-server）、D-12（vector-gateway）、D-13（Provisioning API 0.4.0）。段階 2-6 で改版・廃止した（§17.2。今の文書は[ドキュメント一覧](aka-radius_ドキュメント一覧_r74.md)）
+  - 本PoC: D-01（設計仕様書）、D-02（Valkey のデータ）、D-04（ログ）、D-08（インフラと運用）、D-09（auth-server）、D-10（acct-server）、D-12（vector-gateway）、D-13（Provisioning API 0.4.0）。段階 2-6 で改版・廃止した（§17.2。今の文書は[ドキュメント一覧](aka-radius_ドキュメント一覧_r75.md)）
 
 ## 1. 位置づけ
 
@@ -31,8 +31,8 @@
 
 | 区分 | 内容 |
 |---|---|
-| 対象 | EAP-AKA / EAP-AKA' のフル認証、認証ベクターの取得（取得先の登録簿、取得先ごとの遮断器）、テナントの刻印による認可、Access-Accept の属性（MSK、VLAN、Session-Timeout、Class）、Accounting とセッション、重複応答のキャッシュ、利用の集計、管理API、監査ログ |
-| 対象外 | 鍵と SQN（aka-vecgen などの取得先の役目）、Admin-TUI と CSV の一括投入（一括投入は aka-ossbss のジョブが 1 件ずつの管理API を呼ぶ。概要 §10）、仮名と高速再認証（概要 §2）、EAP-SIM、CoA / Disconnect、冗長化、IPv6 の RADIUS クライアント |
+| 対象 | EAP-AKA / EAP-AKA' のフル認証、仮名と高速再認証（§8.5・§8.6）、認証ベクターの取得（取得先の登録簿、取得先ごとの遮断器）、テナントの刻印による認可、Access-Accept の属性（MSK、VLAN、Session-Timeout、Class）、Accounting とセッション、重複応答のキャッシュ、利用の集計、管理API、監査ログ |
+| 対象外 | 鍵と SQN（aka-vecgen などの取得先の役目）、Admin-TUI と CSV の一括投入（一括投入は aka-ossbss のジョブが 1 件ずつの管理API を呼ぶ。概要 §10）、EAP-SIM、公開鍵で暗号化された永続 ID（IMSI Privacy Protection。受けたら拒否する）、EAP-Nak（方式の切り替え）、EAP-Key-Name、AT_RESULT_IND、CoA / Disconnect、冗長化、IPv6 の RADIUS クライアント |
 
 ## 3. 決定事項
 
@@ -104,7 +104,7 @@
 | `client:{ip}` | Hash | なし | RADIUS クライアント（`name`、`secret`、`trust_stamp`（`0`/`1`）、`created_at`、`updated_at`） | `trust_stamp` を足し、`vendor` を外す |
 | `clients` | Set | なし | RADIUS クライアントの IP の索引（一覧と数。段階 2-5 の K2） | 本PoC の `idx:client:{id}`・`seq:client`（ID の採番）を置き換える |
 | `stat:sources` | String（JSON） | なし | auth が報告する取得先ごとの遮断器の状態（`state`・`since`）と報告の時刻。状態が変わったときと 30 秒ごとに書く（`/status`・`/sources`。段階 2-5 の K4） | 新しく足す |
-| `eap:{traceId}` | Hash | 60 秒 | EAP の会話の状態。本PoC の項目に、`tenant_id`、採ったルールの番号、`source_id`、`identity` を足す | 項目を足す |
+| `eap:{traceId}` | Hash | 60 秒 | EAP の会話の状態。本PoC の項目に、`tenant_id`、採ったルールの番号、`source_id`、`identity` を足す。仮名と高速再認証で、ID を求めた印、渡した次の再認証 ID、K_encr と再認証の鍵、進行中の高速再認証のカウンターと NONCE_S を足す（項目は D-02） | 項目を足す |
 | `sess:{uuid}` | Hash | 24 時間（Start・Interim で延ばす） | セッション。`imsi`、`tenant_id`、`nas_ip`（エッジ）、`nas_identifier`、`calling_station_id`、`client_ip`、`acct_id`、`start_time`、`last_update`、Accounting の最後の累計（`seconds`・`input_octets`・`output_octets`。表示用） | `tenant_id` と累計を足す |
 | `idx:sess:imsi:{imsi}`、`idx:sess:tenant:{id}` | Sorted Set | なし | セッションの索引。スコアはセッションの期限の時刻で、読むときと定期の処理で期限を過ぎたものを消す | 本PoC の `idx:user:`（TTL も掃除もない Set）を置き換える |
 | `acct:seen:{送信元の IP}:{NAS-Identifier か NAS-IP-Address}:{Acct-Session-Id}` | Hash | 24 時間（受けるたびに延ばす） | Accounting の重複の判定（最後の種類）と前回の累計（時間・送受信の量）、IMSI、テナント（段階 2-4 の J2・J3） | NAS ごとに分け、累計を持たせる |
@@ -112,6 +112,9 @@
 | `usage:{yyyymmdd}:{tenantId}:{imsi}` | Hash | 8 日 | 利用の集計（§10） | 新しく足す |
 | `usage:idx:{yyyymmdd}` | Sorted Set | 8 日 | その日の集計のキーの索引（取り出しのページ送り） | 新しく足す |
 | `audit` | Stream | 件数の上限 | 管理API とコマンドの監査ログ | `audit:prov` を改める |
+| `reauth:{再認証 ID}` | Hash | フル認証からの残りの時間（既定 24 時間まで） | 高速再認証の文脈（§8.6） | 仮名と高速再認証で足す |
+| `reauth:imsi:{imsi}` | String | 同上 | その IMSI の今の再認証 ID（文脈は IMSI ごとに 1 つ） | 同上 |
+| `reauth:index` | Sorted Set | なし（メンバーごとの期限をスコアに） | 文脈のある IMSI（`/status` の数） | 同上 |
 
 - 鍵・SQN・vector-api のための `sub:` の項目はなくなる。
 - 取得先の登録簿は Valkey に置かず、ファイルに置く（§7.1）。
@@ -164,7 +167,7 @@
 ### 8.1 流れ
 
 1. Access-Request を受け、送信元の共有シークレットで検証する（Message-Authenticator は必須。なければ捨てる）。重複応答のキャッシュ（§9）に当たれば、前の応答をそのまま返す。
-2. State がなければ新しい会話。EAP の Identity（EAP-Response/Identity、または AKA-Identity の AT_IDENTITY）から IMSI と方式（先頭 `0` は EAP-AKA、`6` は EAP-AKA'）を決める（§18 の C8）。仮名・高速再認証の ID なら、本PoC と同じく永続 ID を求める。
+2. State がなければ新しい会話。EAP の Identity（EAP-Response/Identity、または AKA-Identity の AT_IDENTITY）から IMSI と方式（先頭 `0` は EAP-AKA、`6` は EAP-AKA'）を決める（§18 の C8）。仮名なら鍵で IMSI に戻し、再認証 ID なら高速再認証に進む（§8.5・§8.6）。読めない仮名なら永続 ID を、文脈のない再認証 ID なら仮名か永続 ID を求める。
 3. **ベクターを取る前に**、次を確かめる（§18 の C4）。どれかに当たれば、ベクターを取らずに EAP-Failure の Access-Reject を返す。
    - `sub:{imsi}` がある（未登録なら `AUTH_SUBSCRIBER_NOT_FOUND`）。
    - `state` が `active`（`AUTH_SUBSCRIBER_INACTIVE` / `AUTH_SUBSCRIBER_TERMINATED`）。
@@ -200,6 +203,74 @@
 
 本PoC と同じ: EAP-Success、MS-MPPE-Recv-Key / Send-Key（MSK）、Class（セッションの UUID）、ルールの VLAN と Session-Timeout、Proxy-State、Message-Authenticator。使われていない `policy/avp.go` は消す。
 
+### 8.5 仮名
+
+無線の区間に IMSI（永続 ID）が流れる回数を減らすために、フル認証のたびに次の仮名を端末に渡し、次の認証では仮名を受ける。
+
+**形**（3GPP TS 33.234 §6.4 と同じ考え方）: 「仮名 → IMSI」の対応表を持たず、IMSI を鍵で暗号化したものを仮名にする。
+
+| 項目 | 内容 |
+|---|---|
+| 長さ | 23 文字（`@` より前）: 先頭の 1 文字（EAP-AKA は `2`、EAP-AKA' は `7`）＋ base64url の 22 文字 |
+| 22 文字の中身 | 鍵の印 4 ビット ‖ AES-256 の 1 ブロック（128 ビット） |
+| ブロックの平文 | IMSI 8 オクテット（1 桁 4 ビット。上の 4 ビットは 1 で埋める）‖ 発行の時刻 3 オクテット（Unix 時間の「時」）‖ 乱数 5 オクテット |
+| TS 33.234 との違い | 鍵は AES-256、発行の時刻を入れる（期限を鍵の入れ替えと切り離す）、文字は base64url |
+| 受けたとき | 埋め・15 桁の数字・発行の時刻（未来でない、期限の内）を確かめる。その後は永続 ID と同じ判定（§8.1 の 3） |
+
+- 対応表を持たないので、Valkey を戻しても発行済みの仮名は読める。永続 ID の要求に応じない端末（RFC 4187 §4.1.6、TS 33.234 §6.4.5）が、表の巻き戻りで締め出されることがない。
+- 乱数を含むので、同じ IMSI でも発行のたびに違う値になる。期限の内なら、前に発行した仮名も通る（1 つの IMSI に有効な仮名を 1 つに絞れない）。
+- 仮名は認証の材料ではない（この後に EAP-AKA の認証がある）。でたらめな値と改ざんは、戻した平文の形で見分けて「読めない」として扱う。
+- 仮名には realm を付けずに渡す（端末が付ける）。鍵の導出に使う Identity（RFC 4187 §7）は、端末が送った仮名（realm つき）のまま。
+
+**鍵のファイル**（`RADIUS_PSEUDONYM_KEYS_FILE`。compose は `deployments/pseudonym/keys`）:
+
+- 1 行に 1 つ、`<鍵の印 0〜15>=<64 桁の 16 進>`。最後の行の鍵で発行し、ほかの鍵は読むだけに使う。`#` の行と空の行は読み飛ばす。
+- 入れ替えは、新しい鍵を最後の行に足して `SIGHUP`（古い鍵は残す）→ 仮名の期限が過ぎたら古い鍵の行を消して `SIGHUP`。鍵は `aka-radius pseudonym-key gen` で作る。
+- auth は、次の ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `none` 以外）で鍵のファイルがなければ起動しない。ファイルがあるのに読めない・形が違うときは、どの設定でも起動しない。読み直しに失敗したら前の鍵のまま続ける。`none` でも、鍵のファイルがあれば発行済みの仮名は読む。acct は、鍵のファイルがなくても読めなくても起動する（仮名の User-Name を読まないだけ）。
+- 鍵を失うと、発行済みの仮名はすべて読めなくなる。Valkey のバックアップには入れず、別の場所に保管する（概要 §12・§15）。
+
+**ID の種類と動き**（EAP-Response/Identity、または AKA-Identity の AT_IDENTITY）:
+
+| 届いた ID | 動き |
+|---|---|
+| 永続 ID | 判定（§8.1 の 3）とフル認証 |
+| 仮名（読める） | IMSI に戻して、判定とフル認証（`PSEUDONYM_ACCEPTED`） |
+| 仮名（読めない: 期限切れ、鍵がない、形が違う） | AT_PERMANENT_ID_REQ で永続 ID を求める（`PSEUDONYM_UNREADABLE`）。応答が永続 ID か読める仮名なら進み、そうでなければ拒否 |
+| 再認証 ID | §8.6。高速再認証をしないときは AT_FULLAUTH_ID_REQ で仮名か永続 ID を求め、それでも再認証 ID なら AT_PERMANENT_ID_REQ で永続 ID を求める |
+| 公開鍵で暗号化された永続 ID（先頭が NUL） | `EAP_IDENTITY_ENCRYPTED` を出して拒否する（対応していない。見分けるだけ） |
+
+- 次の ID は、フル認証と再同期の Challenge の AT_ENCR_DATA（K_encr で暗号化。AT_IV は毎回新しい乱数）に載せる。
+- 何を渡すかは `RADIUS_IDENTITY_ISSUE` で決める: `none`（渡さない。既定）・`pseudonym`（仮名だけ）・`reauth`（再認証 ID だけ）・`both`。ノード全体の設定で、テナントや加入者ごとには変えられない。
+- 仮名の期限は `RADIUS_PSEUDONYM_MAX_AGE`（既定 720 時間。0 は期限なし）。
+- ログには、渡した仮名・再認証 ID と、仮名から戻した IMSI を出す（調査で仮名から IMSI を引けるようにする）。`RADIUS_LOG_MASK_IMSI` を有効にすると、IMSI と同じく伏せる。
+
+### 8.6 高速再認証
+
+ベクターを取らずに、前のフル認証の鍵で認証し直す（RFC 4187 §5、EAP-AKA' は RFC 9048 §3.3）。取得先（aka-vecgen）を呼ばないので、SQN は進まない。
+
+**文脈**（Valkey。§6.1）: 再認証 ID から引く。項目は、IMSI、方式、鍵、カウンター、済んだ回数、フル認証のときのテナントと採ったルールの番号、フル認証の時刻。
+
+- 鍵は、再認証の MSK の導出に使う鍵（EAP-AKA は MK、EAP-AKA' は K_re）と K_encr・K_aut。Ki と OPc ではないが、再認証の MSK を導出できるので、鍵のファイルの鍵から HKDF-SHA256 で導いた AES-256-GCM の鍵で包んで持つ（付け足しのデータは再認証 ID と IMSI）。Valkey のバックアップだけでは取り出せない。
+  aka-radius は加入者の長期の鍵（Ki・OPc）を持たない、という決まり（概要の決定事項 5）は変わらない。持つのは、1 回のフル認証から導いた鍵で、期限つきである。
+  認証の会話の間（60 秒まで）は、`eap:{traceId}` に K_aut・MSK と同じく包まずに持つ（もとからの作り）。
+- 文脈は IMSI ごとに 1 つ。再認証 ID は 1 回で使い切り、成功のたびに次の再認証 ID で置き直す。期限はフル認証からの時間（`RADIUS_REAUTH_MAX_AGE`、既定 24 時間）で、回数の上限（`RADIUS_REAUTH_MAX_COUNT`、既定 32）に達する回には次の再認証 ID を渡さない。
+- 再認証 ID は、先頭の 1 文字（EAP-AKA は `4`、EAP-AKA' は `8`）＋乱数 16 オクテットの base64url 22 文字に、端末の ID の realm を付けて渡す（端末はそのまま使う）。
+- 文脈も鍵も、プロセスのメモリーだけには持たない（後で上流を複数にする余地を残す）。エッジの IP や台数は、文脈のキーにも条件にも使わない。フル認証と再認証が別のエッジを通っても通る。
+
+**流れ**:
+
+1. 再認証 ID で始まったら、文脈を取り出す（ここで消える）。再認証 ID を渡さない設定、文脈がない・読めない、方式が違う、回数の上限か期限を超えた場合は、フル認証にする（`REAUTH_FALLBACK`。理由を `reason` に出す）。
+2. フル認証と同じ判定（§8.1 の 3: 加入者の有無・状態・刻印・ルール）をする。通らなければ拒否する。
+3. 刻印のテナントか、採るルールの番号がフル認証のときと違えば、フル認証にする（別のテナントのエッジを通った、ルールが変わった）。
+4. AKA-Reauthentication を送る（AT_IV、AT_ENCR_DATA に AT_COUNTER・AT_NONCE_S・AT_NEXT_REAUTH_ID、AT_MAC）。
+5. 応答の AT_MAC（NONCE_S を足して計算する）とカウンターを確かめる。合わなければ拒否する（`REAUTH_FAILED`）。端末が AT_COUNTER_TOO_SMALL で答えたら、同じ会話でフル認証の Challenge を送る。
+6. 受理はフル認証と同じ（§8.1 の 6・7）: 状態をもう一度読み、新しいセッションを作り、新しい MSK を Access-Accept に載せる。利用の集計は `reauth_ok` に 1 足す（`auth_ok` には足さない。§10.2）。
+
+- フル認証にするときは、AT_FULLAUTH_ID_REQ で仮名か永続 ID を求める（§8.5 の表）。
+- 停止・解約・削除・ルールと取得先の変更のときは、加入者を書き換えるのと同じ Lua の中で、その IMSI の文脈を消す。2 の判定とあわせて、止めた加入者が手元の鍵だけで再認証できないようにする。逆向きの切断（CoA / Disconnect）はないので、つながっている端末が切れるのは、次の再認証か Session-Timeout のとき。
+- 管理API の `DELETE /subscribers/{imsi}/reauth` でも消せる（§11.2）。ノードの上のコマンド `aka-radius reauth clear -imsi <IMSI>` も同じ働きをする（§12。状態を変えずに、次の認証をフル認証にしたいときに使う）。
+- 外形監視は、いつも永続 ID でフル認証をする（取得先まで通すため。端末の役は仮名と再認証 ID を使わない）。
+
 ## 9. 重複応答のキャッシュ
 
 - エッジ（radsecproxy）は、応答が 5 秒のうちに届かなければ同じ要求を送り直す。本PoC には応答のキャッシュがないので、送り直された要求を新しい要求として処理してしまう。その結果、Accept の後に最後の要求が届くと Reject になり、Identity の要求が届くとベクターをもう 1 つ取って SQN を進めていた。
@@ -229,7 +300,8 @@
 
 | 項目 | 足し込む時 | 値 |
 |---|---|---|
-| `auth_ok` | auth の Access-Accept | 1 |
+| `auth_ok` | auth の Access-Accept（フル認証） | 1 |
+| `reauth_ok` | auth の Access-Accept（高速再認証。§8.6） | 1 |
 | `sessions` | Accounting-Start（重複でないもの） | 1 |
 | `seconds` | Interim・Stop | Acct-Session-Time の前回の累計からの増分 |
 | `in_octets`、`out_octets` | Interim・Stop | Acct-Input/Output-Octets と Gigawords（× 2^32）を合わせた値の、前回の累計からの増分 |
@@ -238,6 +310,8 @@
 - 日は Event-Timestamp があればその時刻、なければ受け取った時刻の、日本時間の日付。キーは `usage:{yyyymmdd}:{tenantId}:{imsi}` で、8 日で消える（7 日分を取り出せるように 1 日余裕を持たせる）。
 - 刻印のないパケットはテナントの ID を `0` として集計し、ログに出す（エッジを通らないパケットは来ない前提だが、取りこぼしを見えるようにする）。
 - 本PoC の acct が持たなかった Gigawords と Event-Timestamp を扱うようにする。
+- 課金レコードの「認証の成功」（`auth_success_count`）は `auth_ok`（フル認証）のまま。`reauth_ok` は `/usage` に別の項目（`reauthOk`）で出す。
+- Accounting の IMSI は、セッション → 重複の判定のキー → User-Name の順で決める。User-Name は、永続 ID の形ならその IMSI、仮名なら鍵で戻した IMSI（期限は見ない）。AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の User-Name は仮名になる。再認証 ID の User-Name は読めない（文脈は使い切りで残らない）ので、Class のセッションで決まる。エッジが User-Name を NAS-Identifier と同じ値で補うことがあるが、どの形にも当たらないので IMSI と読み違えない。
 
 ### 10.3 Accounting の重複の判定
 
@@ -246,7 +320,7 @@
 
 ## 11. 管理API（9444、mTLS）
 
-項目の詳細は OpenAPI（`docs/openapi/admin-api.yaml`、2.0.0）で、段階 2 の実装のときに書く。本PoC の Provisioning API 0.4.0（D-13）の後継で、互換は持たない。
+項目の詳細は OpenAPI（`docs/openapi/admin-api.yaml`。2.0.0 は段階 2 で書き、仮名と高速再認証で 2.1.0 にした）にある。本PoC の Provisioning API 0.4.0（D-13）の後継で、互換は持たない。
 
 ### 11.1 認証・ヘッダー・エラー
 
@@ -269,6 +343,7 @@
 | `PUT /subscribers/{imsi}/state` | 状態の変更（`state`、任意の `reason`） | `/policies/{imsi}/status` を置き換える |
 | `POST /subscribers/{imsi}/reinstate` | `terminated` から `inactive` に戻す（`reason` 必須） | 新しく足す |
 | `DELETE /subscribers/{imsi}` | 物理削除。`active` では 409。セッションは消さない（期限で消える） | 状態の検査を足す |
+| `DELETE /subscribers/{imsi}/reauth` | 高速再認証の文脈を消す（次の認証はフル認証になる）。文脈がなくても 204 | 仮名と高速再認証で足す（2.1.0） |
 | `GET /sessions` | セッションの一覧（絞り込み: `tenantId`、`imsi`（複数可、100 件まで）。カーソル） | テナントと複数 IMSI の絞り込みを足す |
 | `GET /usage` | 利用の集計（`date`（日本時間の日付）必須、カーソル、1 ページ 1,000 件まで） | 新しく足す |
 | `GET /clients` | RADIUS クライアントの一覧（IP の順、ページ送りなし。IP、名前、`trustStamp`、作成と更新の日時。共有シークレットは返さない） | 書き込みと `/secret` をなくす |
@@ -277,6 +352,7 @@
 
 - 本PoC の `/subscribers/{imsi}/keys`、`/policies` 系、`/clients` の書き込み、`/clients/{id}/secret` はなくす。
 - 加入者の応答の形（例）: `imsi`、`state`、`stateChangedAt`、`sourceId`、`rules`、`createdAt`、`updatedAt`。
+- 2.1.0（仮名と高速再認証）で、`/status` に高速再認証の文脈のある加入者の数（`reauthContextCount`）、`/usage` に高速再認証の成功の回数（`reauthOk`）を足した。口と項目を足しただけで、2.0.0 の呼び出し側はそのまま動く。
 
 ## 12. コマンド
 
@@ -287,6 +363,8 @@
 | `client add / list / update / remove` | admin | RADIUS クライアント（エッジのトンネルの IP、名前、共有シークレット、`trust_stamp`）。エッジを足すときに、WireGuard のピアの設定と一緒に行う（§18 の C6）。`-trust-stamp` は必須。共有シークレットは標準入力の 1 行から読むか、`-generate` で作って 1 回だけ表示する（16〜128 文字）。auth・acct はパケットのたびに引くので、すぐに効く |
 | `sources check` | auth（`docker compose run --rm --no-deps auth sources check`） | 取得先の登録簿のファイルの検査（形、証明書と鍵の組、証明書の期限。30 日より近ければ警告）と、各取得先への接続の確かめ（TLS でつながり、HTTP の応答が返るか。応答の状態は問わない） |
 | `admin-cert [show]`・`admin-cert create` | admin | 管理API のサーバー証明書の表示（主体名・SAN・期限・フィンガープリント）と、自己署名の証明書と鍵（ECDSA P-256、10 年）の作成 |
+| `pseudonym-key gen`・`pseudonym-key check` | auth | 仮名の鍵のファイルに足す 1 行の作成（鍵そのものなので、ファイルに直接足す）と、鍵のファイルの検査（鍵の数と発行に使う鍵の印。鍵の値は出さない）。§8.5 |
+| `reauth clear -imsi <IMSI>` | admin | その加入者の高速再認証の文脈を消す（次の認証はフル認証になる）。管理API の `DELETE /subscribers/{imsi}/reauth` と同じ働き。監査ログ `subscriber.reauth.clear`。加入者がいるかは確かめず、文脈がなくても成功で終わる。§8.6 |
 | `fingerprint` | どれでも | 標準入力の証明書（PEM）の SHA-256 のフィンガープリントの表示（ピンのファイルに書く値） |
 | `healthcheck` | どれでも | 同じコンテナのループバックの healthcheck の口に問い合わせる（compose の healthcheck） |
 
@@ -302,7 +380,8 @@
 - compose に auth・acct・admin・Valkey・Fluent Bit を置く。データ面のノードで aka-vecgen と並べる。
 - 1812/udp・1813/udp と 9444/tcp は、サービス用の WireGuard のアドレスにだけ結び付け、nftables の `DOCKER-USER` で送信元を絞る（概要 §5.3）。
 - auth は、aka-vecgen が作る共有の Docker のネットワークに参加する（本PoC の `aka-av` を vector-gateway から auth に移す）。
-- 取得先の登録簿と、取得先ごとのクライアント証明書・鍵・サーバーの CA は、ディレクトリ `deployments/sources/` をマウントして渡す（段階 2-2 の B2）。管理クライアントのピンのファイルは Docker の secrets で、管理API のサーバー証明書はディレクトリ `deployments/certs/admin/` で渡す（段階 2-5）。読み直しは `docker compose kill -s HUP auth admin`。
+- 仮名の鍵のファイルは、ディレクトリ `deployments/pseudonym/` をマウントして auth と acct に渡す（§8.5。ファイルがなくても起動できるように、secrets ではなくディレクトリにした）。
+- 取得先の登録簿と、取得先ごとのクライアント証明書・鍵・サーバーの CA は、ディレクトリ `deployments/sources/` をマウントして渡す（段階 2-2 の B2）。管理クライアントのピンのファイルは Docker の secrets で、管理API のサーバー証明書はディレクトリ `deployments/certs/admin/` で渡す（段階 2-5）。読み直しは `docker compose kill -s HUP auth admin`。仮名の鍵のファイルの読み直しは、auth と acct に送る（`docker compose kill -s HUP auth acct`）。
 
 ## 15. 試験
 
@@ -418,6 +497,29 @@
 - C6-4: Accounting の Start・Interim で、Class があってセッションがなく、IMSI が分かれば（セッション → `acct:seen` → User-Name の順）、記録の Lua の中でセッションを作り直す。`imsi`・`tenant_id` は Accounting で決めた値（テナントは刻印 → `acct:seen` → `0`）、`start_time` は今から Acct-Session-Time を引いた時刻、索引も書く。ログは `ACCT_SESSION_RESUMED`（INFO。`class_uuid`・`imsi`・`tenant_id`）。Class がない・IMSI が分からない・Stop のときは今どおり作らず、`ACCT_SESSION_NOT_FOUND`（WARN）。D-02（r28）・D-04（r41）・D-06（r23）・D-10（r20）・O-05（r29）・ドキュメント一覧（r74）を改版した。
 - C6-6: 運用ガイド 3 章の `SIGHUP` に、送ったコンテナはホストを再起動すると Docker だけでは起き上がらないこと（aka-mvpset の T5-15）と、送った後に `docker compose up -d` で印を消すこと（aka-mvpset の配置では `aka-compose-up.service` が起こす）。
 - 試験: `TestAccount_SessionResumed`（作り直し、開始の時刻、索引、次の Interim は作り直さない、Stop で消す、Stop・IMSI なし・Class なしでは作らない、刻印のない Start）、`TestIntegration_AccountingResumesSession`（RADIUS の受け口から。直す前のコードで落ちることを確かめた）、`TestProcess_ResultLogs`（INFO と WARN の出し分け）。Lua は本物の Valkey 9.1.2 でも同じに動くことを手元で確かめた。
+
+仮名と高速再認証で決めたこと（2026-12-06。aka-mvpset の確認事項 PF1〜PF10・PR1〜PR11）:
+
+| # | 決めたこと |
+|---|---|
+| PF5 | 何を渡すかの切り替えは、ノード全体の設定 1 つ（`RADIUS_IDENTITY_ISSUE`）。テナント・加入者の単位は後の版 |
+| PF6・PR9 | 課金レコードの認証の成功（`auth_ok`）はフル認証だけ。高速再認証は `reauth_ok` に別に数え、`/usage` に項目を足す |
+| PF10・PR11 | AT_RESULT_IND、EAP-Nak（方式をまたぐ再認証）、EAP-Key-Name は入れない。公開鍵で暗号化された永続 ID は、見分けて拒否するだけ |
+| PR1 | EAP-Success と EAP-Failure の Identifier を、直前の EAP-Response の Identifier と同じにする（RFC 3748 §4.2）。本PoC からの作りは ＋ 1 で、実機は受けていたが、試験の道具（eapaka_test）の規則 R-04 が不合格にする |
+| PR3 | 仮名は対応表を持たず、TS 33.234 §6.4 の形に合わせた 23 文字（§8.5） |
+| PR4 | 仮名の鍵は世代つきのファイル。最後の行の鍵で発行し、`SIGHUP` で読み直す。Valkey のバックアップとは別に保管する |
+| PR5 | 文脈は `reauth:{再認証 ID}` と `reauth:imsi:{imsi}`。IMSI ごとに 1 つ、1 回で使い切り。回数の上限と期限は設定 |
+| PR6 | 文脈の鍵は、鍵のファイルの鍵から導いた鍵で包んで持つ。「aka-radius は長期の鍵（Ki・OPc）を持たない」は変わらない |
+| PR7 | 高速再認証でも、状態・刻印・ルールを毎回確かめる。テナントか採るルールが変わればフル認証にする。状態・ルール・取得先の変更と削除で文脈を消す |
+| PR8 | 高速再認証の Accept でも新しいセッションと Class を作る。Accounting の IMSI の出どころに「User-Name の仮名を戻す」を足す |
+| PR10 | 管理API に文脈を消す口と、`/status` の数を足す（2.1.0）。aka-provisioner は中継せず、aka-ossbss の画面も作らない（後の版） |
+
+- 確認事項にないこと: 再認証 ID に AT_FULLAUTH_ID_REQ を送った後にまた再認証 ID が返ったら、拒否せずに AT_PERMANENT_ID_REQ を送る（TS 33.234 §6.4.2 の順。試験の道具が同じ ID を返す動きで分かった）。鍵のファイルは compose の secrets ではなくディレクトリのマウントにした（ファイルがなくても起動でき、前の版から入れ替えても設定を変えなければ今までどおり動く）。文脈のある IMSI を数えるために索引 `reauth:index` を足した。ノードの上のコマンド `reauth clear` を足した（管理API の文脈を消す口と同じ働き。aka-provisioner がその口を中継しないあいだ、運用ではこれを使う）。鍵のファイルの読み直しの誤りは、起動のときと同じ `PSEUDONYM_KEYS_LOAD_ERR` で出す（`*_RELOAD_ERR` の名前は作らない）。
+- aka-vecgen の側だけで止めた加入者は、高速再認証が取得先を呼ばないので、文脈が残るあいだ（期限と回数の上限まで）通る。止めるときは aka-radius の側を止める（aka-ossbss の「両方を止める」は、aka-radius の側を先に止める）。
+- 仮名の期限・再認証の回数と期限・`RADIUS_IDENTITY_ISSUE` の既定の値は、実機での確かめの後に改めて決める（今の値は仮）。
+- go-eapaka を v0.3.0 に上げた（AT_ENCR_DATA の暗号化、再認証の鍵の導出、追加のデータつきの AT_MAC）。
+- 試験: `internal/pseudonym`（符号化、鍵の世代、包む・開ける）、`internal/reauth`（置く・取り出す・消す・数える、鍵の入れ替え）、`internal/subscriber`（変更で文脈が消える）、`internal/auth/engine`（仮名の発行と利用、ID の要求の順、高速再認証、フル認証に落とす条件、応答の誤り、Identifier）、`internal/acct/processor`（仮名の User-Name）、`internal/admin/api`（文脈を消す口、数、`reauthOk`）。高速再認証の検査は、1 つずつ外すと試験が落ちることを確かめた。
+- 手元の通し（aka-mvpset の `verify/reauth`）: 試験の道具の仮名と再認証のケースが、規則を既定のまま通る。別のエッジで高速再認証、別のテナントのエッジではフル認証、加入者の停止とルールの変更で文脈が消える、鍵の世代の入れ替え、発行の設定の切り替え、仮名の User-Name の Accounting。
 
 ### 17.2 D-文書の扱い（S4。段階 2-6 の M2 で改めた）
 

@@ -1,4 +1,4 @@
-# D-01 aka-radius 設計仕様書 (r26)
+# D-01 aka-radius 設計仕様書 (r27)
 
 - 対象: aka-radius（EAP-AKA / EAP-AKA' の RADIUS サーバー）の全体の設計。システムの位置づけ、コンテナと口、パッケージの地図、外部依存、データと配置の要約、文書の地図。
 - 正: 決定事項と段階の記録は設計概要 `docs/design-overview.md`、動きはコード。本書は全体を見渡すための要約で、細部は各 D-文書に書く。
@@ -20,14 +20,15 @@ aka-radius は MVP セット（[aka-mvpset](https://github.com/oyaguma3/aka-mvps
 - IMSI ごとに、状態（`active` / `inactive` / `terminated`）・取得先 ID・認可ポリシーのルールを持つ。テナントへの所属は持たない（aka-ossbss の台帳にある）。
 - テナントは、エッジが付けた刻印（Vendor-Specific。既定 Vendor-Id 32473、Vendor-Type 1、値はテナントの ID）で判定する。RADIUS クライアントはエッジ（のトンネルの IP）だけ。
 - 課金レコードのために、IMSI・テナント・日（日本時間）ごとの利用の集計を作り、管理API で取り出させる。
+- 無線の区間に IMSI が流れる回数を減らすために仮名を、認証のたびに取得先を呼ばずに済ませるために高速再認証を持つ（どちらも設定で選ぶ。既定では使わない）。高速再認証のために持つのは、1 回のフル認証から導いた期限つきの鍵で、Ki・OPc ではない。
 - 管理API の呼び出し側は aka-provisioner だけ（aka-ossbss の画面 → aka-provisioner → 管理API）。
 
 ## 2. 範囲
 
 | 区分 | 内容 |
 |---|---|
-| 対象 | EAP-AKA / EAP-AKA' のフル認証、認証ベクターの取得（取得先の登録簿、取得先ごとの遮断器）、テナントの刻印による認可、Access-Accept の属性（MSK、VLAN、Session-Timeout、Class）、Accounting とセッション、重複応答のキャッシュ、利用の集計、管理API 2.0.0、運用のコマンド、監査ログ |
-| 対象外 | 鍵と SQN（取得先の役目）、加入者の一括投入（aka-ossbss のジョブが 1 件ずつの管理API を呼ぶ）、仮名と高速再認証（永続 ID を求めてフル認証にする）、EAP-SIM、CoA / Disconnect、冗長化、IPv6 の RADIUS クライアント、RadSec の終端（エッジの役目） |
+| 対象 | EAP-AKA / EAP-AKA' のフル認証、仮名による認証と高速再認証、認証ベクターの取得（取得先の登録簿、取得先ごとの遮断器）、テナントの刻印による認可、Access-Accept の属性（MSK、VLAN、Session-Timeout、Class）、Accounting とセッション、重複応答のキャッシュ、利用の集計、管理API 2.1.0、運用のコマンド、監査ログ |
+| 対象外 | 鍵と SQN（取得先の役目）、加入者の一括投入（aka-ossbss のジョブが 1 件ずつの管理API を呼ぶ）、EAP-SIM、公開鍵で暗号化された永続 ID（IMSI Privacy Protection。受けたら見分けて拒否する）、EAP-Nak（方式の切り替え）、EAP-Key-Name、AT_RESULT_IND、テナント・加入者ごとの仮名と高速再認証の切り替え、CoA / Disconnect、冗長化、IPv6 の RADIUS クライアント、RadSec の終端（エッジの役目） |
 
 本PoC にあった Admin-TUI、vector-api（鍵を持つベクターの計算）、独立したコンテナの vector-gateway、Provisioning API 0.4.0 はなくした（行き先は設計概要 §16）。
 
@@ -37,9 +38,9 @@ aka-radius は MVP セット（[aka-mvpset](https://github.com/oyaguma3/aka-mvps
 
 | コンテナ | 役割 | 詳しくは |
 |---|---|---|
-| `auth` | RADIUS 認証。EAP-AKA / EAP-AKA' の状態機械、ベクターを取る前の判定（加入者・状態・刻印・ルール）、取得先のクライアント（登録簿、取得先ごとの接続と遮断器）、セッションの作成 | D-09 |
-| `acct` | RADIUS Accounting。重複の判定、累計からの増分、利用の集計、セッションの更新、セッションの索引の掃除 | D-10 |
-| `admin` | 管理API 2.0.0（`/admin/v2`、mTLS）。運用のコマンドもこのコンテナで動かす | D-13、OpenAPI `docs/openapi/admin-api.yaml` |
+| `auth` | RADIUS 認証。EAP-AKA / EAP-AKA' の状態機械、ベクターを取る前の判定（加入者・状態・刻印・ルール）、取得先のクライアント（登録簿、取得先ごとの接続と遮断器）、仮名の発行と読み取り、高速再認証、セッションの作成 | D-09 |
+| `acct` | RADIUS Accounting。重複の判定、累計からの増分、利用の集計、セッションの更新、セッションの索引の掃除。User-Name が仮名なら鍵で IMSI に戻す | D-10 |
+| `admin` | 管理API 2.1.0（`/admin/v2`、mTLS）。運用のコマンドもこのコンテナで動かす | D-13、OpenAPI `docs/openapi/admin-api.yaml` |
 | `valkey` | データの保存先（AOF） | D-02 |
 | `fluent-bit` | ログをアプリごとのファイルに書く（aka-vecgen のログも受ける） | D-04、D-08 |
 
@@ -61,6 +62,8 @@ aka-radius は MVP セット（[aka-mvpset](https://github.com/oyaguma3/aka-mvps
 | 運用のコマンド | `client add / list / update / remove` | RADIUS クライアント（エッジ）。共有シークレットと刻印を信頼する印 |
 | | `sources check` | 取得先の登録簿の検査と、各取得先への接続の確かめ（auth のコンテナで動かす） |
 | | `admin-cert`・`admin-cert create` | 管理API のサーバー証明書の表示と作成 |
+| | `pseudonym-key gen`・`pseudonym-key check` | 仮名の鍵のファイルに足す 1 行の作成と、鍵のファイルの検査（auth のコンテナで動かす。鍵の値は検査の結果に出さない） |
+| | `reauth clear -imsi <IMSI>` | 加入者の高速再認証の文脈を消す（次の認証はフル認証になる。admin のコンテナで動かす。管理API の文脈を消す口と同じ働き） |
 | | `fingerprint` | 証明書の SHA-256 のフィンガープリント（ピンのファイルに書く値） |
 | | `healthcheck` | 同じコンテナの healthcheck の口に問い合わせる（compose の healthcheck） |
 
@@ -71,16 +74,24 @@ aka-radius は MVP セット（[aka-mvpset](https://github.com/oyaguma3/aka-mvps
 ### 4.1 認証（auth）
 
 1. Access-Request を受け、送信元の共有シークレットで検証する（Message-Authenticator がなければ捨てる）。重複応答のキャッシュに当たれば前の応答を返す。
-2. EAP の Identity から IMSI と方式（先頭 `0` は EAP-AKA、`6` は EAP-AKA'）を決める。仮名・高速再認証の ID なら永続 ID を求める。
-3. ベクターを取る前に、加入者がいる → 状態が `active` → 刻印が 1 つだけで信頼する送信元から → テナント・NAS-Identifier・SSID が一致するルールがある、を確かめる。どれかに当たれば取得先を呼ばずに拒否する。
-4. 取得先から 1 ベクターを取り、Challenge を送る。再同期は 1 回の会話で 1 回まで。
-5. 端末の応答を確かめ、状態をもう一度確かめてから、セッションを作り、利用の集計に認証の成功を足し、Access-Accept（MSK、Class、ルールの VLAN と Session-Timeout）を返す。
+2. EAP の Identity から IMSI と方式を決める。ID の種類は先頭の文字で見分ける（永続 ID は `0`・`6`、仮名は `2`・`7`、再認証 ID は `4`・`8`。前が EAP-AKA、後ろが EAP-AKA'）。仮名は鍵で IMSI に戻す。読めない仮名なら永続 ID を、高速再認証をしない再認証 ID なら仮名か永続 ID を、AKA-Identity で求める。
+3. ベクターを取る前に、加入者がいる → 状態が `active` → 刻印が 1 つだけで信頼する送信元から → テナント・NAS-Identifier・SSID が一致するルールがある、を確かめる。どれかに当たれば取得先を呼ばずに拒否する。高速再認証でも同じ判定をする。
+4. ここからは、フル認証と高速再認証で分かれる。
+   - フル認証: 取得先から 1 ベクターを取り、Challenge を送る。設定に従い、次の仮名と再認証 ID を Challenge に暗号化して載せる。再同期は 1 回の会話で 1 回まで。
+   - 高速再認証: 再認証 ID から文脈（前のフル認証の鍵とカウンター。1 回で使い切り）を取り出し、テナントと採るルールがフル認証のときと同じなら、ベクターを取らずに AKA-Reauthentication を送る。文脈がない・回数の上限か期限を超えた・テナントかルールが変わった場合は、フル認証にする。
+5. 端末の応答を確かめ、状態をもう一度確かめてから、セッションを作り、利用の集計に成功を足し（フル認証は `auth_ok`、高速再認証は `reauth_ok`）、Access-Accept（MSK、Class、ルールの VLAN と Session-Timeout）を返す。再認証 ID を渡していれば、次の高速再認証の文脈を置く。
 
-詳しくは D-09（状態機械、取得先のクライアント、判定）。
+| 機能 | 要点 |
+|---|---|
+| 仮名 | 「仮名 → IMSI」の対応表を持たず、IMSI を鍵のファイルの鍵で暗号化したものを仮名にする（Valkey を戻しても発行済みの仮名は読める）。鍵は世代つきで、`SIGHUP` で読み直す。期限は発行からの時間 |
+| 高速再認証 | 文脈は Valkey に IMSI ごとに 1 つ。文脈の鍵は、鍵のファイルの鍵から導いた鍵で包んで持つ。加入者の状態・ルール・取得先の変更と削除で、同じ Lua の中で文脈を消す。高速再認証でも新しいセッションを作り、新しい MSK を返す |
+| 切り替え | 端末に何を渡すかは `RADIUS_IDENTITY_ISSUE`（`none`・`pseudonym`・`reauth`・`both`）。ノード全体の設定で、今の既定は `none`（渡さない） |
+
+詳しくは D-09（状態機械、ID の要求、仮名、高速再認証、取得先のクライアント、判定）。
 
 ### 4.2 Accounting（acct）
 
-Accounting-Request（Start・Interim・Stop）ごとに、1 つの Lua で重複の判定・前回の累計からの増分・利用の集計への足し込み・セッションと索引の更新を行う（Gigawords と Event-Timestamp を扱う）。Valkey に書けないときは Accounting-Response を返さない（NAS に送り直させ、集計の取りこぼしを防ぐ）。詳しくは D-10。
+Accounting-Request（Start・Interim・Stop）ごとに、1 つの Lua で重複の判定・前回の累計からの増分・利用の集計への足し込み・セッションと索引の更新を行う（Gigawords と Event-Timestamp を扱う）。Valkey に書けないときは Accounting-Response を返さない（NAS に送り直させ、集計の取りこぼしを防ぐ）。AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の User-Name は仮名になる。IMSI は、セッション（Class）→ 重複の判定のキー → User-Name の順で決め、User-Name が仮名なら鍵で IMSI に戻す。詳しくは D-10。
 
 ### 4.3 RADIUS の受け口（auth と acct に共通）
 
@@ -88,7 +99,7 @@ Accounting-Request（Start・Interim・Stop）ごとに、1 つの Lua で重複
 
 ### 4.4 管理API（admin）と運用のコマンド
 
-管理API は加入者（状態・取得先・ルール）の登録・変更・状態の変更・削除、一覧と一括取得、セッション、利用の集計、RADIUS クライアントと取得先の読み出し、ノードの状態、監査ログを持つ。RADIUS クライアントと取得先の登録簿は管理面から書けないようにし、ノードの上のコマンドとファイルで扱う（設計概要の決定事項 3・6）。変更の操作は監査ログ（Valkey の Stream と日ごとのファイル）に残す。詳しくは D-13。
+管理API は加入者（状態・取得先・ルール）の登録・変更・状態の変更・削除、一覧と一括取得、高速再認証の文脈を消す口、セッション、利用の集計（フル認証と高速再認証の成功の回数を分けて返す）、RADIUS クライアントと取得先の読み出し、ノードの状態（高速再認証の文脈のある加入者の数を含む）、監査ログを持つ。RADIUS クライアントと取得先の登録簿は管理面から書けないようにし、ノードの上のコマンドとファイルで扱う（設計概要の決定事項 3・6）。高速再認証の文脈は、ノードの上のコマンド `reauth clear` でも消せる（管理API の口と同じ働き）。変更の操作は監査ログ（Valkey の Stream と日ごとのファイル）に残す。詳しくは D-13。
 
 ## 5. パッケージの地図
 
@@ -96,20 +107,22 @@ Accounting-Request（Start・Interim・Stop）ごとに、1 つの Lua で重複
 
 | パッケージ | 役割 | 使うもの |
 |---|---|---|
-| `cmd/aka-radius` | サブコマンドの振り分けと、運用のコマンド（`client`・`sources`・`admin-cert`・`fingerprint`・`healthcheck`） | — |
-| `internal/auth` | サブコマンド auth の入口（設定、起動、`SIGHUP` で登録簿の読み直し） | auth |
+| `cmd/aka-radius` | サブコマンドの振り分けと、運用のコマンド（`client`・`sources`・`admin-cert`・`pseudonym-key`・`reauth`・`fingerprint`・`healthcheck`） | — |
+| `internal/auth` | サブコマンド auth の入口（設定、起動、`SIGHUP` で登録簿と仮名の鍵のファイルの読み直し） | auth |
 | `internal/auth/server` | RADIUS のハンドラー（Access-Request の検証、トレースID、エンジンの呼び出し） | auth |
-| `internal/auth/engine` | 認証の流れ（判定、ベクターの取得、Challenge の検証、再同期、Accept） | auth |
-| `internal/auth/eap`・`eap/aka`・`eap/akaprime` | EAP のパケット、Identity の解析、状態機械、方式ごとの鍵の導出と Challenge | auth |
+| `internal/auth/engine` | 認証の流れ（ID の振り分けと要求、判定、ベクターの取得、Challenge の検証、再同期、高速再認証、Accept） | auth |
+| `internal/auth/eap`・`eap/aka`・`eap/akaprime` | EAP のパケット、Identity の解析（永続 ID・仮名・再認証 ID）、状態機械、方式ごとの鍵の導出と Challenge | auth |
 | `internal/auth/session` | EAP の会話（`eap:{traceId}`）の読み書き | auth |
 | `internal/auth/source` | 取得先の登録簿（ファイル）、取得先ごとの mTLS のクライアントと遮断器、遮断器の状態の報告（`stat:sources`）。`sourcetest` は試験用の偽の取得先 | auth（登録簿の読み出しは admin とコマンドも） |
 | `internal/auth/radius`・`store`・`config` | Access-Accept などの組み立て、Valkey の接続、設定と定数 | auth |
 | `internal/acct` と `acct/processor`・`server`・`store`・`radius`・`config` | サブコマンド acct。Accounting の処理、Lua による記録、属性の読み取り | acct |
 | `internal/admin` と `admin/api`・`auth`・`config` | サブコマンド admin。管理API の口、mTLS とピンの読み直し、設定 | admin |
 | `internal/radiussrv` | RADIUS の受け口（§4.3）、刻印の読み取りと信頼の印 | auth、acct |
-| `internal/subscriber` | 加入者（`sub:`・`subs`・`cnt:src:`）の読み書き（Lua）とルールの評価 | auth、admin |
+| `internal/subscriber` | 加入者（`sub:`・`subs`・`cnt:src:`）の読み書き（Lua）とルールの評価。書き換えの Lua の中で高速再認証の文脈を消す | auth、admin |
+| `internal/pseudonym` | 仮名の鍵のファイルの読み込み（世代つき）、仮名の発行と読み取り、高速再認証の文脈の鍵を包む・開ける | auth、acct、コマンド |
+| `internal/reauth` | 高速再認証の文脈（`reauth:`）を置く・取り出す・消す・数える、再認証 ID の採番 | auth、admin |
 | `internal/sessions` | セッション（`sess:`）と IMSI・テナントの索引、掃除 | auth、acct、admin |
-| `internal/usage` | 利用の集計のキー、日本時間の日の割り当て、認証の成功の足し込み、取り出し | auth、acct、admin |
+| `internal/usage` | 利用の集計のキー、日本時間の日の割り当て、認証の成功（フル認証と高速再認証）の足し込み、取り出し | auth、acct、admin |
 | `internal/clients` | RADIUS クライアント（`client:`・`clients`）の読み書き | admin、コマンド |
 | `internal/audit` | 監査ログ（Stream と日ごとのファイル、圧縮と削除） | admin、コマンド |
 | `internal/health` | ループバックの healthcheck の口 | auth、acct、admin |
@@ -117,17 +130,17 @@ Accounting-Request（Start・Interim・Stop）ごとに、1 つの Lua で重複
 | `internal/logging` | ログの設定と IMSI のマスク | すべて |
 | `internal/valkey` | Valkey のクライアントの共通処理 | すべて |
 
-- 共通のパッケージは、サブコマンドの間で同じ処理を重ねて書かないためにある。共通のパッケージどうしの依存は持たない（`internal/radiussrv` が `internal/envconf` を読むのは例外）。
+- 共通のパッケージは、サブコマンドの間で同じ処理を重ねて書かないためにある。共通のパッケージどうしの依存は持たない（`internal/radiussrv` が `internal/envconf` を読むのは例外。仮名と高速再認証では、`internal/reauth` が `internal/pseudonym` を、`internal/subscriber` が `internal/reauth` を読む。文脈の鍵を鍵のファイルの鍵で包むためと、加入者の書き換えと文脈の削除を 1 つの Lua にするため）。
 - コーディングの決まりは E-02、試験の方針は T-01。
 
 ## 6. 技術と外部依存
 
 | 区分 | 内容 |
 |---|---|
-| 言語 | Go 1.27.3（`go.mod`）。HTTP は `net/http`（メソッドつきの ServeMux）、JSON は `encoding/json/v2`、ログは `log/slog` |
+| 言語 | Go 1.27.4（`go.mod`）。HTTP は `net/http`（メソッドつきの ServeMux）、JSON は `encoding/json/v2`、ログは `log/slog`。仮名と文脈の鍵の暗号（AES-256、HKDF-SHA256、AES-256-GCM）は標準ライブラリ |
 | データ | Valkey 9.1.2 |
 | ログ | Fluent Bit 4.2.8（Docker の `fluentd` のログドライバーから受ける） |
-| イメージ | ビルドは `golang:1.27.3-bookworm`、実行は `gcr.io/distroless/static-debian13:nonroot` |
+| イメージ | ビルドは `golang:1.27.4-bookworm`、実行は `gcr.io/distroless/static-debian13:nonroot` |
 | 配置 | Docker Compose（ホストは Debian 13 を主に想定） |
 
 外部依存（`go.mod` の直接の依存）:
@@ -135,24 +148,25 @@ Accounting-Request（Start・Interim・Stop）ごとに、1 つの Lua で重複
 | パッケージ | 用途 |
 |---|---|
 | `layeh.com/radius` | RADIUS のパケットと UDP の待ち受け |
-| `github.com/oyaguma3/go-eapaka` | EAP-AKA / EAP-AKA' のパケットと鍵の導出 |
+| `github.com/oyaguma3/go-eapaka` | EAP-AKA / EAP-AKA' のパケットと鍵の導出。v0.3.0（AT_ENCR_DATA の暗号化と復号、高速再認証の鍵の導出、追加のデータつきの AT_MAC が入った版） |
 | `github.com/redis/go-redis/v9` | Valkey のクライアント |
 | `github.com/sony/gobreaker` | 取得先ごとの遮断器 |
 | `github.com/google/uuid` | トレースID とセッションの ID |
 | `github.com/alicebob/miniredis/v2` | 試験用の Valkey（試験だけ） |
 | `go.uber.org/mock` | 試験のモック（auth のハンドラーの試験だけ） |
 
-本PoC から Gin、resty、tview・tcell、`wmnsk/milenage` などを外した。
+本PoC から Gin、resty、tview・tcell、`wmnsk/milenage` などを外した。仮名と高速再認証で足した外部依存はない（go-eapaka の版を上げただけ）。版は `go.mod` を正とする。
 
 ## 7. データの要約
 
-Valkey に、加入者（`sub:`）、RADIUS クライアント（`client:`）、EAP の会話（`eap:`、60 秒）、セッション（`sess:`、24 時間）と索引、Accounting の重複の判定（`acct:seen:`、24 時間）、利用の集計（`usage:`、8 日）、遮断器の状態の報告、セッションの数、監査ログの Stream を置く。`maxmemory 1gb`、`noeviction`、AOF（1 秒ごと）。キーと項目、書く・読むコンテナ、原子性は D-02。
+Valkey に、加入者（`sub:`）、RADIUS クライアント（`client:`）、EAP の会話（`eap:`、60 秒）、セッション（`sess:`、24 時間）と索引、高速再認証の文脈（`reauth:`、フル認証からの残りの時間）と索引、Accounting の重複の判定（`acct:seen:`、24 時間）、利用の集計（`usage:`、8 日）、遮断器の状態の報告、セッションの数、監査ログの Stream を置く。仮名は Valkey に置かない（対応表を持たない）。`maxmemory 1gb`、`noeviction`、AOF（1 秒ごと）。キーと項目、書く・読むコンテナ、原子性は D-02。
 
 Valkey に置かないもの:
 
 | もの | 置き場所 |
 |---|---|
 | 取得先の登録簿と、取得先ごとのクライアント証明書・鍵・サーバーの CA | ディレクトリ `deployments/sources/`（auth が読み、admin は鍵を除いて読む）。`SIGHUP` で読み直す |
+| 仮名の鍵のファイル（世代つき。高速再認証の文脈の鍵を包む鍵のもとでもある） | ディレクトリ `deployments/pseudonym/`（ファイルは `keys`。auth と acct が読む）。`SIGHUP` で読み直す。Valkey のバックアップとは別に保管する |
 | 管理クライアントのピン | ファイル `deployments/secrets/admin-clients`（Docker の secrets）。`SIGHUP` で読み直す |
 | 管理API のサーバー証明書と鍵 | ディレクトリ `deployments/certs/admin/`。`SIGHUP` で読み直す |
 | 監査ログの日ごとのファイル | ディレクトリ `deployments/audit/` |
@@ -165,6 +179,8 @@ Valkey に置かないもの:
 - 管理API は mTLS で、ピンのファイルに書いた管理クライアントだけを通す。RADIUS クライアントの共有シークレットと取得先の鍵は、管理API から読めない。
 - 共有シークレット・認証ベクター（RAND・AUTN・XRES・CK・IK）・鍵はログにも監査ログにも出さない。IMSI はマスクしない（`RADIUS_LOG_MASK_IMSI` の既定 `false`。調査のトレーサビリティを優先する）。ログを取りに行く監視用の PC も、ノードと同じく人を限る。
 - Valkey にはパスワードをかけ、ホストの外に出さない。共有シークレットは Valkey に平文で入っているので、バックアップの写しは運用者だけが読める場所に置く。
+- 仮名の鍵のファイルは Valkey に入れず、Valkey のバックアップとは別に保管する。高速再認証の文脈の鍵は、鍵のファイルの鍵から導いた鍵で包んで Valkey に置くので、Valkey のバックアップだけでは取り出せない。鍵のファイルを失うと、発行済みの仮名は読めなくなる（端末に永続 ID を求め直す）。
+- 高速再認証は取得先に確かめずに通すので、回数の上限と、フル認証からの期限を設ける。加入者を止める・解約する・ルールや取得先を変える・削除するときは、同じ Lua の中で文脈を消し、高速再認証でも状態・刻印・ルールを毎回確かめる。
 - 要求ごとの期限と同時に処理する上限で、取得先が遅いときに goroutine が積み上がらないようにする。
 
 ## 9. 配置の要約
@@ -172,6 +188,15 @@ Valkey に置かないもの:
 - `deployments/docker-compose.yml` に auth・acct・admin・Valkey・Fluent Bit を置く。auth は `docker-compose.aka-av.yml` を重ねて、aka-vecgen の compose が作る共有ネットワーク `aka-av` に入る。admin は同じホストで試すときのための共有ネットワーク `aka-radius-admin` に入る。
 - 1812/udp・1813/udp・9444/tcp は、本番ではサービス用の WireGuard のアドレスにだけ結び付ける。
 - 設定は `deployments/.env`（項目は `deployments/.env.example` と README）。アプリが読む環境変数の接頭辞は `RADIUS_`。
+- 仮名と高速再認証の設定は次の 5 つ（auth。鍵のファイルのパスは acct も読む）。値は今の既定で、実機での確かめの後に改めて決める。
+
+| 環境変数 | 今の既定 | 内容 |
+|---|---|---|
+| `RADIUS_IDENTITY_ISSUE` | `none` | フル認証のときに端末に渡す次の ID（`none`・`pseudonym`・`reauth`・`both`）。`none` 以外では鍵のファイルが要る（なければ auth は起動しない） |
+| `RADIUS_PSEUDONYM_KEYS_FILE` | `/etc/aka-radius/pseudonym/keys` | 仮名の鍵のファイル（compose は `deployments/pseudonym/` をマウントして、このパスに固定する） |
+| `RADIUS_PSEUDONYM_MAX_AGE` | `720h` | 仮名の期限（`0` は期限なし） |
+| `RADIUS_REAUTH_MAX_COUNT` | `32` | 1 回のフル認証の後に続けて行える高速再認証の回数 |
+| `RADIUS_REAUTH_MAX_AGE` | `24h` | フル認証から高速再認証を受ける期限 |
 - 更新はイメージを手元か CI でビルドして送る（VPS の上ではビルドしない）。
 
 詳しくは D-08（インフラ設定・運用設計書）と運用ガイド。
@@ -183,13 +208,13 @@ Valkey に置かないもの:
 | 設計概要 `docs/design-overview.md` | MVP の決定事項と段階の記録（なぜそうしたか） |
 | 運用ガイド `docs/operation-guide.md` | 導入、取得先とエッジとのつなぎ方、証明書、ログ、バックアップ、障害時の確かめ |
 | README | 起動の手順、環境変数、コマンドの一覧 |
-| OpenAPI `docs/openapi/admin-api.yaml` | 管理API 2.0.0 の口と項目（正） |
+| OpenAPI `docs/openapi/admin-api.yaml` | 管理API 2.1.0 の口と項目（正） |
 | D-01 設計仕様書（本書） | 全体の要約 |
 | D-02 Valkey データ設計仕様書 | キー、項目、期限、原子性 |
 | D-04 ログ仕様設計書 | ログの形と `event_id` の一覧、監査ログ |
 | D-06 エラーハンドリング詳細設計書 | 誤りの分類と、コンテナごとの扱い |
 | D-08 インフラ設定・運用設計書 | compose、ネットワーク、ログの経路、配置 |
-| D-09 Auth Server 詳細設計書 | 認証の流れ、状態機械、取得先のクライアント、判定 |
+| D-09 Auth Server 詳細設計書 | 認証の流れ、状態機械、ID の要求、仮名、高速再認証、取得先のクライアント、判定 |
 | D-10 Acct Server 詳細設計書 | Accounting、重複の判定、利用の集計、セッション |
 | D-13 管理API 詳細設計書 | 管理API の方針、認証、監査、状態の規則 |
 | E-01・E-02・T-01 | 開発環境、コーディングの決まり、試験の方針 |
@@ -228,3 +253,4 @@ Valkey に置かないもの:
 | r24 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 4（ビルドの版の埋め込み、`VALKEY_PASSWORD` が空なら compose が断ること、Valkey のヘルスチェック、停止の猶予）の反映: §7 の `docker-compose.yml` の全文を実ファイルに同期（5 つのアプリの build.args `VERSION: ${POC_VERSION:-dev}`、`REDIS_PASS` と `--requirepass` の `${VALKEY_PASSWORD:?…}`、Valkey の `VALKEYCLI_AUTH` と healthcheck `valkey-cli ping \| grep -q PONG`、vector-gateway / vector-api / provisioning-api の `stop_grace_period: 20s`）し、それぞれの注記を追加。§4 のシークレット管理の `VALKEY_PASSWORD` に空なら compose が断ることを追記。§8 の `VECTOR_GATEWAY_INTERNAL_TIMEOUT` に 0 以下なら起動しないことを、§3.5 の Auth Server → Vector Gateway に接続の確立を含む要求全体の上限であることを追記 |
 | r25 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 6（文書の整理）の反映: §3.4 の Valkey 障害の復旧検知の行の D-04 の参照から版数を外した（1 か所。今の版はドキュメント一覧で分かるため、参照に版を書かない）。§6 のリポジトリ構成の `docs/subdocs/`・`docs/testresults/` に、git の管理外（非公開）である旨を追記 |
 | r26 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: 題を「aka-radius 設計仕様書」に改め、MVP の作りに合わせて全面的に書き直した（設計概要 §1〜§6・§14 を骨に、MVP セットのデータ面での位置づけ、範囲、コンテナと口とサブコマンド、処理の概要、`internal/` のパッケージの地図、外部依存（`go.mod`）、データの要約、守り、配置の要約、文書の地図）。ミニPC と Admin-TUI・vector-api・vector-gateway・Provisioning API・PLMN による振り分けの記述、compose の全文の写し、ホスト OS の設定を削った（配置は D-08 と運用ガイド） |
+| r27 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6）の反映: §1 に仮名と高速再認証の位置づけ、§2 の対象に「仮名による認証と高速再認証」を足し、対象外から外して、入れないもの（公開鍵で暗号化された永続 ID、EAP-Nak、EAP-Key-Name、AT_RESULT_IND、テナント・加入者ごとの切り替え）を書いた。§3 に auth・acct の役割とコマンド `pseudonym-key`・`reauth clear`、§4.1 に ID の種類ごとの流れ・高速再認証・機能の要点の表、§4.2 に仮名の User-Name、§4.4 に文脈を消す口と数、§5 に `internal/pseudonym`・`internal/reauth` と依存の例外、§6 に go-eapaka v0.3.0、§7 に `reauth:` と仮名の鍵のファイル、§8 に鍵のファイルと文脈の守り、§9 に設定の 5 つを足した。管理API の版を 2.1.0 に改めた（§2・§3・§10）。あわせて、§6 の Go とビルドのイメージの版を `go.mod`・`Dockerfile` に合わせて 1.27.4 に直した（r26 は 1.27.3 のままだった） |

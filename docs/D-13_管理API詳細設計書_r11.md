@@ -1,16 +1,16 @@
-# D-13 管理API 詳細設計書 (r10)
+# D-13 管理API 詳細設計書 (r11)
 
 **作成日:** 2026-10-07
-**更新日:** 2026-10-29
-**ステータス:** 実装済み（管理API 2.0.0。`internal/admin`。MVP セットの段階 2-3〜2-5）
+**更新日:** 2026-12-06
+**ステータス:** 実装済み（管理API 2.1.0。`internal/admin`。MVP セットの段階 2-3〜2-5 の 2.0.0 に、仮名と高速再認証で口と項目を足した）
 
 ## 1. 概要
 
 ### 1.1 目的
 
-本書は、aka-radius の管理API 2.0.0（`/admin/v2`）の設計の方針を定める。口ごとの項目と形は OpenAPI（`docs/openapi/admin-api.yaml`）を正とし、本書には写さない。本書には、OpenAPI に書けない決まり（認証、ヘッダー、エラー、状態の規則、ページ送り、監査ログ、各口の作りの要点）を書く。
+本書は、aka-radius の管理API 2.1.0（`/admin/v2`）の設計の方針を定める。口ごとの項目と形は OpenAPI（`docs/openapi/admin-api.yaml`）を正とし、本書には写さない。本書には、OpenAPI に書けない決まり（認証、ヘッダー、エラー、状態の規則、ページ送り、監査ログ、各口の作りの要点）を書く。
 
-r9 までは、本PoC（eapaka-radius-server-poc）の Provisioning API 0.4.0（`/admin/v1`、任意のコンテナ `provisioning-api`）の設計書だった。MVP の段階 2 で管理API 2.0.0 に置き換えたので、番号を残して作り直した（設計概要 §11）。
+r9 までは、本PoC（eapaka-radius-server-poc）の Provisioning API 0.4.0（`/admin/v1`、任意のコンテナ `provisioning-api`）の設計書だった。MVP の段階 2 で管理API 2.0.0 に置き換えたので、番号を残して作り直した（設計概要 §11）。2.1.0 は、仮名と高速再認証（設計概要 §8.5・§8.6）のために、2.0.0 に口を 1 つと項目を 2 つ足した版である（11 章）。
 
 ### 1.2 位置づけ
 
@@ -20,15 +20,16 @@ r9 までは、本PoC（eapaka-radius-server-poc）の Provisioning API 0.4.0（
 | 置き場所 | コンテナ `admin`（サブコマンド `aka-radius admin`）。auth・acct と同じイメージ |
 | 待ち受け | 9444/tcp（HTTPS）。公開先は `RADIUS_ADMIN_BIND`（既定 `127.0.0.1`。本番はサービス用の WireGuard のアドレス。D-08） |
 | 本PoC との関係 | Provisioning API 0.4.0 の後継。パスを `/admin/v2` に改め、互換は持たない |
+| 版 | 2.1.0。パスは `/admin/v2` のまま。2.0.0 から口と項目を足しただけで、2.0.0 の呼び出し側はそのまま動く（11 章） |
 | 作法 | aka-vecgen の管理API にそろえる（ProblemDetails の `cause`、`X-Operator-Id`・`X-Trace-ID`、JSON Merge Patch、カーソルの一覧、状態の値と口、管理クライアントのピン、監査ログの形） |
 
 ### 1.3 扱うもの・扱わないもの
 
 | 区分 | 内容 |
 |---|---|
-| 書き込み | 加入者（状態・取得先・認可ポリシーのルール）の登録・変更・状態の変更・戻し・削除 |
+| 書き込み | 加入者（状態・取得先・認可ポリシーのルール）の登録・変更・状態の変更・戻し・削除、加入者の高速再認証の文脈を消すこと（5.4） |
 | 読み出し | 加入者（個別・一覧・一括）、セッション、利用の集計、RADIUS クライアント、取得先の登録簿、ノードの状態、監査ログ |
-| 扱わない | 鍵（Ki・OPc。aka-radius は持たない）、RADIUS クライアントの書き込みと共有シークレット（ノードの上のコマンド `aka-radius client`）、取得先の登録簿の書き込み（ファイルと `SIGHUP`）、管理API のサーバー証明書（コマンド `aka-radius admin-cert`）、`Idempotency-Key`（再送の判定は aka-provisioner に任せる） |
+| 扱わない | 鍵（Ki・OPc。aka-radius は持たない）、仮名の鍵のファイルと発行の設定（ノードの上のファイルと `SIGHUP`、環境変数。運用ガイド 13 章）、仮名と再認証 ID・高速再認証の文脈の中身の読み出し、RADIUS クライアントの書き込みと共有シークレット（ノードの上のコマンド `aka-radius client`）、取得先の登録簿の書き込み（ファイルと `SIGHUP`）、管理API のサーバー証明書（コマンド `aka-radius admin-cert`）、`Idempotency-Key`（再送の判定は aka-provisioner に任せる） |
 
 本PoC の `/subscribers/{imsi}/keys`、`/policies` 系、`/clients` の書き込み、`/clients/{id}/secret` はなくした。
 
@@ -36,10 +37,11 @@ r9 までは、本PoC（eapaka-radius-server-poc）の Provisioning API 0.4.0（
 
 | ドキュメント | 参照内容 |
 |---|---|
-| 設計概要（`docs/design-overview.md`） | §11（管理API）、§6（データ）、§17.1（段階 2-3〜2-5 で決めたこと） |
+| 設計概要（`docs/design-overview.md`） | §11（管理API）、§6（データ）、§8.6（高速再認証）、§17.1（段階 2-3〜2-5 で決めたこと、仮名と高速再認証で決めたことの PR7・PR9・PR10） |
 | OpenAPI（`docs/openapi/admin-api.yaml`） | 口ごとの項目と形（正） |
-| 運用ガイド（`docs/operation-guide.md`） | 5 章（管理クライアントの登録と証明書の入れ替え）、7 章（サーバー証明書） |
-| D-02 Valkey データ設計仕様書 | 加入者・セッション・利用の集計・監査ログのキー |
+| 運用ガイド（`docs/operation-guide.md`） | 5 章（管理クライアントの登録と証明書の入れ替え）、7 章（サーバー証明書）、13 章（仮名と高速再認証） |
+| D-02 Valkey データ設計仕様書 | 加入者・セッション・利用の集計・監査ログ・高速再認証の文脈のキー |
+| D-09 Auth Server 詳細設計書 | 高速再認証の流れと、文脈を置く・使う側の作り |
 | D-04 ログ仕様設計書 | `ADMIN_*` などの `event_id` |
 | D-06 エラーハンドリング詳細設計書 | 管理API の誤りの扱い |
 | D-08 インフラ設定・運用設計書 | 公開先、証明書とピンの置き場所、共有ネットワーク |
@@ -141,13 +143,50 @@ admin は次の順に読み、どれかが失敗したら終了する（compose 
 - 状態は PATCH では変えられない（`PUT …/state` と `POST …/reinstate` だけ）。
 - 同じ状態への `PUT …/state` は何もせずに 200 を返し、監査ログには `unchanged` の印をつけて残す（aka-vecgen と同じ）。
 - 理由（`reason`）は 500 文字まで。`PUT …/state` では任意、`reinstate` では必須。
-- 削除しても、その加入者のセッションと利用の集計は消さない（期限で消える）。
-- 登録・変更・状態の変更・削除は Lua で `sub:`・索引 `subs`・取得先ごとの数 `cnt:src:{id}` を一度に書き換える（D-02）。`state` のない本PoC の形の `sub:` を読むと 500 になる（段階 2-3 の G2）。
+- 削除しても、その加入者のセッションと利用の集計は消さない（期限で消える）。高速再認証の文脈は消す（5.4）。
+- 登録・変更・状態の変更・削除は Lua で `sub:`・索引 `subs`・取得先ごとの数 `cnt:src:{id}` を一度に書き換える（D-02）。変更・状態の変更・戻し・削除は、同じ Lua の中でその加入者の高速再認証の文脈も消す（5.4）。`state` のない本PoC の形の `sub:` を読むと 500 になる（段階 2-3 の G2）。
 
 ### 5.3 一覧と一括取得
 
 - `GET /subscribers`: IMSI の辞書順。`prefix`（1〜15 桁）で前方一致に絞れる。`total` は `prefix` に当たる数。索引 `subs` を使う（本PoC の SCAN をやめた）。
 - `POST /subscribers/batch-get`: `imsis`（1〜500 件）の加入者を返し、いないものは `notFound` に並べる。aka-ossbss の突き合わせのため。
+
+### 5.4 高速再認証の文脈
+
+auth は、再認証 ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `reauth` か `both`）のとき、フル認証と高速再認証の成功のたびに、その加入者の高速再認証の文脈（前のフル認証の鍵とカウンター。IMSI ごとに 1 つ）を Valkey に置く（設計概要 §8.6、D-02、D-09）。文脈があるあいだ、その加入者の次の認証は、認証ベクターを取らずに高速再認証で通せる。管理API は、この文脈を消すことと数えることだけを受け持つ（中身は返さない）。
+
+**加入者の書き込みの副作用として消す。** 止めた・変えた加入者が、端末の手元の鍵だけで再認証できないようにするため（設計概要 §8.6。PR7）。消すのは加入者を書き換えるのと同じ Lua の中なので、加入者だけが書き換わって文脈が残ることはない。呼び出し側は、これらの口の後に、下の `DELETE …/reauth` を呼ばなくてよい。
+
+| 口 | 文脈を消す時 |
+|---|---|
+| `PUT /subscribers/{imsi}/state` | 状態が変わったとき（`active` ⇔ `inactive`、`terminated` へ）。同じ状態への変更（`unchanged`）では消さない |
+| `PATCH /subscribers/{imsi}` | 成功したとき（取得先・ルールのどちらを指定しても。値が前と同じでも消す） |
+| `POST /subscribers/{imsi}/reinstate` | 成功したとき（`terminated` にしたときに消えているので、ふつうは残っていない） |
+| `DELETE /subscribers/{imsi}` | 成功したとき |
+| `POST /subscribers`（登録） | 消さない（文脈は、加入者がいて認証に成功した後にしかできない） |
+
+- 409・404・400 で断った要求は、何も消さない。
+- 副作用で消したことは、応答にも監査ログにも別の項目としては出さない（`subscriber.state` などの行はそのまま）。
+- 消した後、端末が再認証 ID で認証を始めると、auth は文脈がないので仮名か永続 ID を求め、フル認証に進む（`REAUTH_FALLBACK`、`reason` は `no_context`）。フル認証では加入者の状態・刻印・ルールを確かめるので、止めた加入者はそこで拒否される。高速再認証でも同じ判定を毎回行うので、文脈を消すのは 2 つ目の守りである。
+- つながっている端末は切らない（CoA / Disconnect は持たない）。効くのは、その端末の次の認証（再認証か、Session-Timeout の後のつなぎ直し）から。
+- 仮名は消えない（対応表を持たず、鍵で読むため。設計概要 §8.5）。止めた加入者の仮名は、IMSI に戻した後の判定で拒否される。
+
+**`DELETE /subscribers/{imsi}/reauth`**（2.1.0 で足した）: 状態もルールも変えずに、その加入者の文脈だけを消す。次の認証をフル認証にしたいとき（端末の紛失の疑いなど）に使う。
+
+| 項目 | 内容 |
+|---|---|
+| 本文 | なし |
+| 成功 | 204（本文なし）。文脈がなかったときも 204 |
+| 加入者がいない | 404 `USER_NOT_FOUND`（IMSI の形が違うときも） |
+| 状態 | 問わない（どの状態の加入者でも受ける） |
+| 中の誤り | 500 `SYSTEM_FAILURE`（Valkey に届かないなど） |
+| 監査ログ | `subscriber.reauth.clear`。`detail` の `cleared` に、文脈があって消した（`true`）か、なかった（`false`）かを残す。なかったときも残す |
+
+- 消すのは、IMSI から今の再認証 ID を引くキー・文脈・数えるための索引の 3 つ（1 つの Lua）。
+- ノードの上のコマンド `aka-radius reauth clear -imsi <IMSI> [-operator <名前>]`（admin のコンテナで動かす）も同じ働きをする。違いは、加入者がいるかを確かめないこと（文脈がなければ「文脈がない」と出して成功で終わる）と、監査ログの `mgmtClient` が `cli` になること。aka-provisioner がこの口を中継しないあいだ、運用ではコマンドを使う（運用ガイド 13.5）。
+- この口は 1 回きりの操作で、発行は止めない。その加入者が次にフル認証で通れば、新しい文脈が置かれる。ノード全体で高速再認証を止めるのは設定（`RADIUS_IDENTITY_ISSUE`）で行う。
+- admin は仮名の鍵のファイルを読まない（消す・数えるのに鍵は要らない。compose でもマウントしない）。
+- MVP セットの今の版では、aka-provisioner はこの口を中継せず、aka-ossbss の画面もない（後の版で決める。設計概要 §17.1 の PR10）。使うときは、ピンに登録した管理クライアントの証明書で管理API を直接呼ぶ（運用ガイド 13 章）。
 
 ## 6. ページ送り
 
@@ -168,14 +207,16 @@ admin は次の順に読み、どれかが失敗したら終了する（compose 
 
 | 項目 | 出どころ |
 |---|---|
-| `version`（`2.0.0`）・`build`・`nodeName`・`startedAt` | admin のプロセス（`nodeName` は `RADIUS_ADMIN_NODE_NAME`、なければホスト名） |
+| `version`（`2.1.0`）・`build`・`nodeName`・`startedAt` | admin のプロセス（`nodeName` は `RADIUS_ADMIN_NODE_NAME`、なければホスト名） |
 | `subscriberCount` | 索引 `subs` の数 |
 | `clientCount` | RADIUS クライアントの索引 `clients` の数 |
 | `sessionCount`・`sessionsCountedAt` | acct が 1 時間ごとの掃除で数えた値（`stat:sessions`）。まだ数えていなければ返さない |
+| `reauthContextCount` | 高速再認証の文脈のある加入者の数（次の認証を高速再認証で通せる加入者）。索引 `reauth:index`（Sorted Set。スコアは期限）から、期限の切れた IMSI を外してから数える。いつも返す（なければ 0）。2.1.0 で足した |
 | `sources`・`sourcesLoadedAt` | admin が読んだ登録簿（ID、名前、基底の URL、タイムアウト、クライアント証明書の期限）と、取得先ごとの加入者の数（`cnt:src:{id}`）、遮断器の状態 `circuitBreaker` |
 | `stampVendorId`・`stampVendorType` | `RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`（エッジの設定と同じかを確かめるため） |
 | `adminClients`・`adminClientsLoadedAt` | ピンの識別名と、読んだ時刻 |
 
+- `reauthContextCount` は `/status` を読んだ時点の数で、`sessionCount` のような定期の数え上げではない。再認証 ID を渡さない設定にしても、置いてある文脈は期限（フル認証から `RADIUS_REAUTH_MAX_AGE`。今の既定は 24 時間）まで数に残る（使われずに消える）。高速再認証の会話の途中（文脈を取り出してから、成功して次の文脈を置くまで）は、その加入者を数えない。
 - 遮断器の状態は auth の中にあるので、auth が状態の変わったときと 30 秒ごとに `stat:sources` に書き、admin はそれを読む（`state`・`since`・`reportedAt`。段階 2-5 の K4）。報告がなければ `circuitBreaker` を返さない。`reportedAt` が 1 分より古ければ、auth が止まっているか Valkey に書けていない。
 
 ### 7.2 `GET /sources`
@@ -194,9 +235,10 @@ RADIUS クライアント（`client:{ip}` と索引 `clients`）を IP の順に
 
 ### 7.5 `GET /usage`
 
-- `date`（日本時間の `YYYY-MM-DD`）が必須（段階 2-4 の J10）。その日の索引 `usage:idx:{yyyymmdd}` から、IMSI・テナントごとの集計（認証の成功、セッションの数、時間、送受信の量）を返す。
+- `date`（日本時間の `YYYY-MM-DD`）が必須（段階 2-4 の J10）。その日の索引 `usage:idx:{yyyymmdd}` から、IMSI・テナントごとの集計（フル認証の成功 `authOk`、高速再認証の成功 `reauthOk`、セッションの数、時間、送受信の量）を返す。
 - 集計は 8 日で消えるので、取り出せるのは 7 日前まで。aka-ossbss が毎日取り出して課金レコードの材料にする。
 - 刻印のないパケットの集計はテナント `0` に入る（設計概要 §10.2）。
+- `authOk` はフル認証の Access-Accept だけを数え、高速再認証の Access-Accept は `reauthOk`（2.1.0 で足した）に数える（設計概要 §10.2。PR9）。課金レコードの「認証の成功」は `authOk` のまま。`reauthOk` はいつも返す（高速再認証がなければ 0）。高速再認証を使わない設定（今の既定）では、`authOk` の値は 2.0.0 と変わらない。
 
 ## 8. 監査ログ
 
@@ -212,9 +254,11 @@ RADIUS クライアント（`client:{ip}` と索引 `clients`）を IP の順に
 | `subscriber.state` | `PUT /subscribers/{imsi}/state` | IMSI | 状態の前後、`unchanged`、理由 |
 | `subscriber.reinstate` | `POST /subscribers/{imsi}/reinstate` | IMSI | 状態の前後、理由 |
 | `subscriber.delete` | `DELETE /subscribers/{imsi}` | IMSI | 消す前の状態・取得先・ルール |
+| `subscriber.reauth.clear` | `DELETE /subscribers/{imsi}/reauth`、コマンド `reauth clear` | IMSI | `cleared`（文脈があって消したか） |
 | `client.create`・`client.update`・`client.delete` | コマンド `client add`・`update`・`remove` | IP | 名前と `trustStamp`（変更は前後の値）。共有シークレットは値を残さず、変えたことだけを残す |
 | `admin-server-certificate.create` | コマンド `admin-cert create` | 証明書の主体名 | フィンガープリント・SAN・期限。Valkey に届かないときはファイルにだけ書く |
 
+- 加入者の変更・状態の変更・戻し・削除の副作用で高速再認証の文脈を消したこと（5.4）は、監査ログの別の行にはしない。`subscriber.reauth.clear` が残るのは、`DELETE …/reauth` を呼んだときと、コマンド `reauth clear` を動かしたときだけ。
 - `GET /audit-logs` は Stream を新しい順に返す。長い保管は aka-ossbss の側の役目で、ノードの上のファイルは 14 日。
 
 ## 9. 実装の構成
@@ -226,15 +270,28 @@ RADIUS クライアント（`client:{ip}` と索引 `clients`）を IP の順に
 | `internal/admin/api` | `net/http` のメソッドつき ServeMux の口、ProblemDetails、入力の確かめ、監査ログ |
 | `internal/admin/config` | 環境変数（`RADIUS_ADMIN_*`、共通の `RADIUS_VALKEY_*` など。一覧は README） |
 | `internal/subscriber`・`internal/sessions`・`internal/usage`・`internal/clients`・`internal/audit` | Valkey の読み書き（auth・acct・コマンドと共通） |
+| `internal/reauth` | 高速再認証の文脈（auth と共通）。admin は消す（`DeleteByIMSI`）と数える（`Count`）だけを使い、仮名の鍵を渡さずに作る。加入者の Lua に足す、文脈を消す断片（`DropScript`）もここにある |
 
 - HTTP サーバーの期限: ヘッダーの読み取り 10 秒、読み取りと書き込み 30 秒、待機 120 秒。
 - Gin と resty は使わない（段階 2-3 で外した）。JSON は `encoding/json/v2`。
 
 ## 10. 試験
 
-- 単体: `internal/admin/api`（miniredis で口ごとの成功と誤り、状態の規則、ページ送り、監査ログ）、`internal/admin/auth`（ピンのファイルの形、照合、読み直し）。
+- 単体: `internal/admin/api`（miniredis で口ごとの成功と誤り、状態の規則、ページ送り、監査ログ。2.1.0 の、文脈を消す口（あり・なし・いない加入者、監査ログの `cleared`）、`/status` の数、状態の変更で数が減ること、`/usage` の `authOk` と `reauthOk`）、`internal/admin/auth`（ピンのファイルの形、照合、読み直し）、`internal/subscriber`（変更・状態の変更・戻し・削除で文脈が消える）、`internal/reauth`（消す・数える）。
 - CI の「README の手順の通し確認」: compose の admin に mTLS でつなぎ、`/status`・`/clients`・`/sources`・加入者の登録、登録していない証明書の拒否、監査ログのファイルの `action` を確かめる。
-- aka-provisioner との契約の試験は、aka-provisioner を作り直す MVP の段階 3-1 で行う。
+- コマンド `reauth clear` の試験は `cmd/aka-radius`（文脈を消す、文脈がない、IMSI の形、監査ログ）。
+- aka-provisioner との契約の試験は、aka-provisioner を作り直す MVP の段階 3-1 で行う。2.1.0 で足した口は aka-provisioner が中継しないので、契約の試験の対象ではない。
+
+## 11. 版と互換
+
+| 版 | 内容 |
+|---|---|
+| 2.0.0 | MVP の段階 2-3〜2-5。本PoC の Provisioning API 0.4.0 を置き換えた（互換なし） |
+| 2.1.0 | 仮名と高速再認証（2026-12）。2.0.0 に足したもの: `DELETE /subscribers/{imsi}/reauth`（5.4）、`/status` の `reauthContextCount`（7.1）、`/usage` の `reauthOk`（7.5）、監査ログの `subscriber.reauth.clear`（8 章） |
+
+- 2.1.0 は口と項目を足しただけで、パス（`/admin/v2`）、今までの口、要求の形、今までの項目の名前と形は変えていない。2.0.0 の呼び出し側はそのまま動く（応答の知らない項目を読み飛ばす呼び出し側であること）。
+- 動きが変わるのは 2 つで、どちらも高速再認証を使う設定（再認証 ID を渡す設定）にしたときだけ表に出る: 加入者の変更・状態の変更・戻し・削除が文脈も消すこと（5.4）と、高速再認証の Access-Accept が `authOk` ではなく `reauthOk` に数えられること（7.5）。
+- `/status` の `version` は `2.1.0` を返す。OpenAPI（`docs/openapi/admin-api.yaml`）の `info.version` と同じ。
 
 ## 改版履歴
 
@@ -250,3 +307,4 @@ RADIUS クライアント（`client:{ip}` と索引 `clients`）を IP の順に
 | r8 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 4（ビルドの版の埋め込み、停止の猶予、`VALKEY_PASSWORD` が空なら compose が断ること）の反映: §6.1 の起動ログ `starting provisioning-api` に `build` を追加。§7.1 に `build`（`main.build`。Dockerfile の `ARG VERSION=dev` と `-X main.build=${VERSION}`、compose の `POC_VERSION`）と API の版の `version` との違いを追記し、§4.4 の `version` に注記。§8.1.2 に `POC_VERSION` を追加し、`VALKEY_PASSWORD` が空なら compose が断ることを追記。§8.2 に build.args と `stop_grace_period: 20s`（停止の上限 10秒が Docker の既定の猶予と同じだったため）を追加。provisioning-api のバージョン（API 0.4.0）は変えていない |
 | r9 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 6（文書の整理）の反映: §9 のテスト方針の単体・結合の記録で、T-02・T-03 の参照から版数を外した（4 か所。今の版はドキュメント一覧で分かるため、参照に版を書かない） |
 | r10 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: 番号を残して「管理API 詳細設計書」に作り直した（Provisioning API 0.4.0 の後継の管理API 2.0.0、`/admin/v2`）。口の項目と形は OpenAPI（`docs/openapi/admin-api.yaml`）を正にして写さず、方針、認証（mTLS とピンのファイル、`SIGHUP`、`ADMIN_CLIENT_REJECTED`）、ヘッダー、エラーと `cause`、状態の規則、ページ送り、読み出しの口の作り、監査ログの `action`、実装の構成と試験を書いた |
+| r11 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.6・§10.2・§11.2、§17.1 の「仮名と高速再認証で決めたこと」の PR7・PR9・PR10）の反映。管理API を 2.1.0 にした（口と項目を足しただけで、2.0.0 の呼び出し側はそのまま動く）: 5.4 を新設（高速再認証の文脈。`PUT …/state`・`PATCH`・`reinstate`・`DELETE` の副作用として同じ Lua の中で文脈を消すこと、文脈だけを消す `DELETE /subscribers/{imsi}/reauth` と、同じ働きのノードの上のコマンド `reauth clear`）、7.1 に `/status` の `reauthContextCount`、7.5 に `/usage` の `reauthOk`（`authOk` はフル認証だけ）、8 章に監査ログ `subscriber.reauth.clear`、9 章に `internal/reauth`、10 章の試験、11 章（版と互換）を新設。1 章と 5.2 を合わせた |

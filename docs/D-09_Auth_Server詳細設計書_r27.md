@@ -1,4 +1,4 @@
-# D-09 Auth Server詳細設計書 (r26)
+# D-09 Auth Server詳細設計書 (r27)
 
 ## ■セクション1: 概要
 
@@ -14,20 +14,21 @@
 
 | 範囲 | 内容 | 節 |
 |------|------|----|
-| 設定と起動 | 環境変数、起動の順、`SIGHUP` の読み直し、停止、healthcheck | §3 |
+| 設定と起動 | 環境変数、起動の順、`SIGHUP` の読み直し（取得先の登録簿と仮名の鍵のファイル）、停止、healthcheck | §3 |
 | UDP の受け口 | 共有シークレットの解決、重複応答のキャッシュ、要求の期限、同時処理の上限、パニックの回復（auth と acct に共通の `internal/radiussrv`） | §4 |
 | RADIUS 処理 | Message-Authenticator の検証、属性の取り出し、応答の組み立て、Proxy-State、Status-Server | §5 |
-| EAP-AKA / EAP-AKA' | Identity の取り方、フル認証への誘導、状態機械、鍵の導出、Challenge の検証、再同期 | §6 |
+| EAP-AKA / EAP-AKA' | Identity の取り方、ID の要求（AKA-Identity）、状態機械、鍵の導出、Challenge の検証、再同期 | §6 |
+| 仮名と高速再認証 | 仮名の発行と読み取り（鍵のファイルと世代、期限）、再認証 ID の発行、高速再認証の文脈・流れ・応答の検証、フル認証へ落とす条件 | §6.12・§6.13 |
 | 認証ベクターの取得 | 取得先の登録簿、取得先ごとの mTLS の接続と遮断器、契約に合わせた要求と応答の確かめ | §7 |
 | 認可 | ベクターを取る前の判定（加入者の有無・状態・テナントの刻印・ルール）、Access-Accept の属性 | §8 |
-| セッションと利用の集計 | EAP の会話の状態、セッションと索引の作成、利用の集計の `auth_ok` | §9 |
+| セッションと利用の集計 | EAP の会話の状態、セッションと索引の作成、利用の集計の `auth_ok`（フル認証）と `reauth_ok`（高速再認証） | §9 |
 
 ### 1.3 関連ドキュメント
 
 | 文書 | 参照内容 |
 |------|---------|
-| 設計概要（`docs/design-overview.md`） | 決定事項、データの一覧（§6）、取得先（§7）、認可（§8）、重複応答のキャッシュ（§9） |
-| 運用ガイド（`docs/operation-guide.md`） | 取得先とつなぐ手順、RADIUS クライアント、証明書、障害時の確かめ |
+| 設計概要（`docs/design-overview.md`） | 決定事項、データの一覧（§6）、取得先（§7）、認可（§8）、仮名（§8.5）、高速再認証（§8.6）、重複応答のキャッシュ（§9） |
+| 運用ガイド（`docs/operation-guide.md`） | 取得先とつなぐ手順、RADIUS クライアント、証明書、仮名の鍵のファイルの作り方と入れ替え、障害時の確かめ |
 | 認証ベクターAPI の契約（aka-mvpset の `docs/av-api-contract.md`） | 取得先との要求と応答、結果の分類（§9.3）、aka-radius の改修 R1〜R7（§16.2） |
 | D-01 aka-radius 設計仕様書 | システムの構成、コンテナ、パッケージ |
 | D-02 Valkey データ設計仕様書 | キーと項目 |
@@ -43,14 +44,17 @@
 
 | 機能 | RFC | 扱い |
 |------|-----|------|
-| 仮名による認証 | RFC 4187 / RFC 5448 | 仮名を受けたら永続 ID を求めてフル認証にする（§6.4） |
-| 高速再認証 | RFC 4187 / RFC 5448 | 再認証 ID を受けたら同上 |
+| 公開鍵で暗号化された永続 ID（IMSI Privacy Protection） | — | 対応しない。Identity の先頭が NUL なら見分けて拒否する（`EAP_IDENTITY_ENCRYPTED`。§6.3） |
+| 保護された成功の通知（AT_RESULT_IND） | RFC 4187 | 送らない。端末が付けてきても使わない |
+| EAP-Key-Name | — | Access-Accept に付けない |
+| 方式をまたぐ高速再認証 | — | EAP-AKA のフル認証の文脈は EAP-AKA の再認証 ID でだけ、EAP-AKA' は EAP-AKA' でだけ使う。方式が違えばフル認証にする（§6.13） |
+| テナント・加入者ごとの仮名と高速再認証の切り替え | — | 何を渡すかはノード全体の設定 1 つ（`RADIUS_IDENTITY_ISSUE`。§3.1） |
 | EAP-Notification | RFC 4187 | 使わない |
 | RadSec | RFC 6614 | エッジ（radsecproxy）が受け、auth には RADIUS/UDP で届く |
 | Chargeable-User-Identity | RFC 4372 | 扱わない |
 | AT_KDF の交渉 | RFC 5448 | KDF=1 だけ |
 | EAP-SIM | RFC 4186 | Identity の先頭が `1`・`3`・`5` なら拒否する |
-| EAP-AKA と EAP-AKA' の切り替え（NAK） | RFC 3748 | 方式は Identity の先頭の文字で決める（設計概要の決定事項 3） |
+| EAP-AKA と EAP-AKA' の切り替え（EAP-Nak） | RFC 3748 | 方式は Identity の先頭の文字で決める（設計概要の決定事項 3）。EAP-Nak は扱わない |
 | CoA / Disconnect、IPv6 の RADIUS クライアント | — | 扱わない（設計概要 §2） |
 
 ### 1.5 準拠規格
@@ -60,9 +64,11 @@
 | RFC 2865 | Access-Request / Accept / Reject / Challenge、Proxy-State、Class、Session-Timeout、Vendor-Specific |
 | RFC 2868 | Tunnel-Type・Tunnel-Medium-Type・Tunnel-Private-Group-Id（VLAN） |
 | RFC 3579 | EAP-Message、Message-Authenticator（Access-Request に必須）、State |
-| RFC 3748 | EAP の枠組み、EAP-Response/Identity |
-| RFC 4187 | EAP-AKA（フル認証） |
-| RFC 5448 | EAP-AKA'（フル認証、KDF=1） |
+| RFC 3748 | EAP の枠組み、EAP-Response/Identity、EAP-Success・EAP-Failure の Identifier（§4.2） |
+| RFC 4187 | EAP-AKA（フル認証、ID の要求（§4.1）、仮名と再認証 ID の受け渡し（AT_ENCR_DATA）、高速再認証（§5）） |
+| RFC 5448 | EAP-AKA'（フル認証、KDF=1、高速再認証の鍵の導出（§3.3）。RFC 9048 で改められたが、使う範囲は同じ） |
+| 3GPP TS 23.003 | Identity の先頭の文字（永続 ID・仮名・再認証 ID、EAP-AKA と EAP-AKA'） |
+| 3GPP TS 33.234 §6.4 | 仮名の作り方の考え方（対応表を持たず、IMSI を鍵で暗号化する。形の違いは §6.12） |
 | RFC 5080 §2.2.2 | 重複した要求の見分け方（重複応答のキャッシュのキー） |
 | RFC 5997 | Status-Server |
 | 3GPP TS 29.503 | 認証ベクターの取得（Nudm_UEAU の GenerateAv。契約が範囲と違いを決める） |
@@ -80,6 +86,10 @@
 | セッションの UUID | Access-Accept の Class に入れる UUID（`sess:` のキー） |
 | RAND・AUTN・XRES・CK・IK | 認証ベクターの要素。EAP-AKA' では CK・IK の代わりに CK'・IK'（取得先が導出したもの）を受ける |
 | K_aut・MSK | EAP の鍵（AT_MAC の計算、MS-MPPE-Recv-Key / Send-Key の元） |
+| K_encr | EAP の鍵（AT_ENCR_DATA の暗号化。次の仮名と再認証 ID、高速再認証のカウンターと NONCE_S を包む） |
+| 永続 ID・仮名・再認証 ID | 端末が名乗る ID の 3 つの種類（RFC 4187 §4.1.1）。永続 ID は IMSI、仮名は IMSI を隠した ID（フル認証に使う）、再認証 ID は高速再認証に使う 1 回限りの ID |
+| 鍵のファイル | 仮名の鍵（世代つき）を並べたファイル（`RADIUS_PSEUDONYM_KEYS_FILE`。§6.12）。高速再認証の文脈の鍵を包む鍵も、ここから導く |
+| 高速再認証の文脈 | 前のフル認証から残す、再認証のためのデータ（`reauth:{再認証 ID}`。鍵・カウンター・回数など。§6.13） |
 | ネットワーク名（anId） | EAP-AKA' の Access Network Identity。取得先への `anId` と AT_KDF_INPUT に同じ値を使う |
 
 ### 1.7 本PoC からの主な変更
@@ -97,6 +107,8 @@
 | 要求の期限・同時処理の上限 | なし | 既定 4 秒・256（§4.4） |
 | healthcheck | `pgrep` | ループバックの HTTP の口（§3.6） |
 | ログの IMSI | 既定でマスクする | 既定でマスクしない（設計概要 §3.1 の 7） |
+| 仮名・再認証 ID | 受けたら永続 ID を求めてフル認証にする | 仮名を発行して読み、高速再認証を行う（設定で選ぶ。既定は渡さない。§6.12・§6.13） |
+| EAP-Success・EAP-Failure の Identifier | 直前の EAP-Response の Identifier に 1 を足した値 | 直前の EAP-Response と同じ値（RFC 3748 §4.2。§5.6） |
 
 ---
 
@@ -108,13 +120,13 @@
 
 | パッケージ | 責務 |
 |-----------|------|
-| `internal/auth` | 入口（`Main`）。設定の読み込み、登録簿と Valkey の準備、healthcheck、`SIGHUP`、遮断器の状態の報告、部品の組み立て、停止 |
-| `internal/auth/config` | 環境変数（§3.1）と定数（EAP の会話の TTL、再同期の上限、停止の待ち時間、Valkey のタイムアウト） |
+| `internal/auth` | 入口（`Main`）。設定の読み込み、登録簿・仮名の鍵のファイル・Valkey の準備、healthcheck、`SIGHUP`、遮断器の状態の報告、部品の組み立て、停止 |
+| `internal/auth/config` | 環境変数（§3.1。端末に渡す次の ID の種類 `IdentityIssue` を含む）と定数（EAP の会話の TTL、再同期の上限、停止の待ち時間、Valkey のタイムアウト） |
 | `internal/auth/server` | RADIUS のハンドラー。トレースID の決定、Message-Authenticator の検証、属性の取り出し、エンジンの結果から応答を作る、Status-Server（§5） |
 | `internal/auth/radius` | RADIUS の属性の読み書きと、Access-Accept / Challenge / Reject の組み立て |
-| `internal/auth/eap` | EAP のパケット、Identity の解析、状態機械の遷移表、誤りの定義（§6） |
-| `internal/auth/eap/aka`、`internal/auth/eap/akaprime` | EAP-AKA / EAP-AKA' の鍵の導出、Challenge の組み立てと検証（go-eapaka の薄い包み） |
-| `internal/auth/engine` | 認証エンジン。Identity の処理、ベクターを取る前の判定、ベクターの取得、Challenge の検証、再同期、セッションの作成（§6・§8・§9） |
+| `internal/auth/eap` | EAP のパケット、Identity の解析（永続 ID・仮名・再認証 ID の見分け）、ID を求める AKA-Identity の組み立て、状態機械の遷移表、誤りの定義（§6） |
+| `internal/auth/eap/aka`、`internal/auth/eap/akaprime` | EAP-AKA / EAP-AKA' の鍵の導出、Challenge の組み立て（AT_MAC の前に足す属性を受ける）と検証（go-eapaka の薄い包み） |
+| `internal/auth/engine` | 認証エンジン。Identity の処理と ID の要求、仮名の発行と読み取り、ベクターを取る前の判定、ベクターの取得、Challenge の検証、再同期、高速再認証（`reauth.go`）、受理（セッションの作成、利用の集計、文脈の保存）（§6・§8・§9） |
 | `internal/auth/session` | EAP の会話の状態（`eap:{traceId}`）の読み書きと、セッションの UUID の採番 |
 | `internal/auth/store` | Valkey のクライアントと、構造体と Hash の変換 |
 | `internal/auth/source` | 取得先の登録簿、取得先のクライアント（mTLS・遮断器）、遮断器の状態の報告（§7） |
@@ -126,9 +138,11 @@ auth が使う共有のパッケージ:
 | パッケージ | auth での使い方 |
 |-----------|----------------|
 | `internal/radiussrv` | UDP の受け口、共有シークレットの解決、`Guard`（重複応答のキャッシュ・要求の期限・同時処理の上限）、Message-Authenticator、Proxy-State、Status-Server、刻印の読み取り（§4・§5・§8.4） |
-| `internal/subscriber` | 加入者（`sub:{imsi}`）の読み出し、ルールの評価、取得先ごとの加入者の数（§8） |
+| `internal/subscriber` | 加入者（`sub:{imsi}`）の読み出し、ルールの評価、取得先ごとの加入者の数（§8）。加入者を書き換える Lua は、同じ Lua の中で高速再認証の文脈を消す（書くのは admin。§6.13） |
+| `internal/pseudonym` | 仮名の鍵のファイルの読み込み（世代つきの `Keyring` と、読み直しで差し替える入れ物 `Holder`）、仮名の発行（`Issue`）と読み取り（`Open`）、高速再認証の文脈の鍵を包む・開ける（`SealSecret`・`OpenSecret`）（§6.12）。acct も同じ鍵のファイルを読む（D-10） |
+| `internal/reauth` | 高速再認証の文脈（`reauth:{再認証 ID}`・`reauth:imsi:{imsi}`・`reauth:index`）を置く・取り出す・消す・数える、再認証 ID の採番（§6.13）。admin も消す口と数に使う（D-13） |
 | `internal/sessions` | セッションと、IMSI・テナントの索引の作成（§9.3） |
-| `internal/usage` | 利用の集計の `auth_ok`（§9.4） |
+| `internal/usage` | 利用の集計の `auth_ok`・`reauth_ok`（§9.4） |
 | `internal/clients` | RADIUS クライアントのキーの名前（`client:`） |
 | `internal/health` | ループバックの healthcheck の口（§3.6） |
 | `internal/envconf` | 共通の環境変数（Valkey、ログ、healthcheck、刻印） |
@@ -140,32 +154,38 @@ auth が使う共有のパッケージ:
 ```
 auth（Main）
   ├─ server ──> eap（Request / Result）、radius、radiussrv
-  ├─ engine ──> eap、eap/aka、eap/akaprime、session、source、subscriber、sessions、radiussrv（刻印の読み取り）
+  ├─ engine ──> eap、eap/aka、eap/akaprime、session、source、subscriber、sessions、pseudonym、reauth、radiussrv（刻印の読み取り）
   ├─ source（登録簿・クライアント・状態の報告）
   ├─ session ──> store ──> valkey
+  ├─ pseudonym（鍵のファイルの読み込みと Holder）
+  ├─ reauth ──> pseudonym（文脈の鍵を包む・開ける）
   └─ radiussrv（受け口・Guard・共有シークレット）、health
+
+subscriber ──> reauth（加入者を書き換える Lua に、文脈を消す断片 DropScript を足す）
 ```
 
-- ハンドラー（`server`）はエンジンをインターフェース `eap.EAPProcessor` で受ける。エンジンは取得先を `source.Fetcher`、加入者・刻印の信頼の印・セッション・利用の集計をそれぞれ小さなインターフェースで受ける（試験でメモリーの偽物に差し替えるため）。
-- 共有のパッケージどうしは依存しない（E-02）。
+- ハンドラー（`server`）はエンジンをインターフェース `eap.EAPProcessor` で受ける。エンジンは取得先を `source.Fetcher`、加入者・刻印の信頼の印・セッション・利用の集計・高速再認証の文脈（`ReauthStore`）をそれぞれ小さなインターフェースで受ける（試験でメモリーの偽物に差し替えるため）。
+- 仮名の鍵（`pseudonym.Holder`）と文脈の保存先は、エンジンを作った後に `SetPseudonymKeys`・`SetReauthStore` で渡す。渡さなければ、仮名を読まず・発行せず、再認証 ID を渡さず、受けた再認証 ID はフル認証にする。
+- `internal/pseudonym` は Valkey にも EAP にも依らない（鍵のファイルと暗号だけ）。`internal/reauth` は `internal/pseudonym` と Valkey だけに依る。
+- 共有のパッケージどうしは依存しないのが決まり（E-02）だが、`internal/reauth` → `internal/pseudonym` と `internal/subscriber` → `internal/reauth` の 2 つは依存している（文脈の鍵を仮名の鍵のファイルから導くためと、加入者の書き換えと文脈の削除を 1 つの Lua にするため）。
 
 ### 2.3 外部パッケージ
 
 | パッケージ | 用途 |
 |-----------|------|
 | `layeh.com/radius` | RADIUS の受信・解析・応答（`PacketServer`）、RFC 2865 / 2868 / 2869 と Microsoft の属性 |
-| `github.com/oyaguma3/go-eapaka` | EAP-AKA / EAP-AKA' のパケット、属性、AT_MAC、鍵の導出 |
+| `github.com/oyaguma3/go-eapaka`（v0.3.0） | EAP-AKA / EAP-AKA' のパケット、属性、AT_MAC（追加のデータつきを含む）、鍵の導出（フル認証と高速再認証）、AT_ENCR_DATA の暗号化と復号。仮名と高速再認証の部品は v0.3.0 から |
 | `github.com/redis/go-redis/v9` | Valkey |
 | `github.com/sony/gobreaker` | 取得先ごとの遮断器 |
 | `github.com/google/uuid` | トレースID、セッションの UUID |
 
-版は `go.mod` を正とする。取得先への HTTP は標準の `net/http`、ログは `log/slog`（JSON）。
+版は `go.mod` を正とする。取得先への HTTP は標準の `net/http`、ログは `log/slog`（JSON）。仮名の暗号（AES-256）と、文脈の鍵を包む暗号（HKDF-SHA256、AES-256-GCM）は標準ライブラリ（`crypto/aes`・`crypto/cipher`・`crypto/hkdf`）で、外部の依存は足していない。
 
 ### 2.4 イメージ
 
 - イメージは 1 つ（`aka-radius`）で、auth・acct・admin はサブコマンドを変えて別々のコンテナで動かす（`Dockerfile`）。
 - ランタイムは `gcr.io/distroless/static-debian13:nonroot`（UID 65532）。シェルも `pgrep` もないので、healthcheck はコマンド `aka-radius healthcheck` で行う（§3.6）。
-- マウントする取得先の登録簿と鍵は UID 65532 で読めるようにする（運用ガイドの 2 章）。
+- マウントする取得先の登録簿と鍵、仮名の鍵のファイルは UID 65532 で読めるようにする（運用ガイドの 3 章・13.2）。
 
 ---
 
@@ -188,23 +208,42 @@ auth（Main）
 | `RADIUS_STAMP_VENDOR_TYPE` | `1` | 刻印の Vendor-Type（1〜255） |
 | `RADIUS_REQUEST_TIMEOUT` | `4s` | 要求 1 つの処理の期限（500ms〜30s。§4.4） |
 | `RADIUS_MAX_INFLIGHT` | `256` | 同時に処理する要求の上限（§4.4） |
+| `RADIUS_IDENTITY_ISSUE` | `none` | フル認証の Challenge で端末に渡す次の ID。`none`（渡さない）・`pseudonym`（仮名だけ）・`reauth`（再認証 ID だけ）・`both`。ほかの値は誤り（§6.12・§6.13） |
+| `RADIUS_PSEUDONYM_KEYS_FILE` | `/etc/aka-radius/pseudonym/keys` | 仮名の鍵のファイル（§6.12）。compose はこのパスに固定し、ディレクトリ `deployments/pseudonym/` を読み取り専用でマウントする |
+| `RADIUS_PSEUDONYM_MAX_AGE` | `720h` | 仮名の期限（発行からの時間。0〜87600h。`0` は期限なし） |
+| `RADIUS_REAUTH_MAX_COUNT` | `32` | 1 回のフル認証の後に続けて行える高速再認証の回数（1〜65535） |
+| `RADIUS_REAUTH_MAX_AGE` | `24h` | フル認証から高速再認証を受ける期限（1m〜720h） |
 
 - compose が `.env` からこれらを組み立てて渡す（D-08）。値の形が違えば、ログの `error` に理由を出して終了する。
+- `RADIUS_IDENTITY_ISSUE` の既定（`none`）、仮名の期限（`720h`）、高速再認証の回数（`32`）と期限（`24h`）は今の既定で、実機での確かめの後に改めて決める（設計概要 §17.1 の「仮名と高速再認証で決めたこと」）。
+- `RADIUS_IDENTITY_ISSUE` はノード全体の設定で、テナントや加入者ごとには変えられない。値と鍵のファイルの組み合わせでの動きは次のとおり。
+
+| `RADIUS_IDENTITY_ISSUE` | 鍵のファイル | 起動 | 仮名 | 再認証 ID |
+|------|------|------|------|------|
+| `none` | ない | する | 発行しない。受けたら永続 ID を求める | 渡さない。受けたらフル認証にする |
+| `none` | ある | する | 発行しない。発行済みの仮名は読む | 同上 |
+| `pseudonym` | ある | する | 発行し、読む | 渡さない。受けたらフル認証にする（発行済みの再認証 ID も） |
+| `reauth` | ある | する | 発行しない。発行済みの仮名は読む | 渡し、高速再認証を行う |
+| `both` | ある | する | 発行し、読む | 渡し、高速再認証を行う |
+| `none` 以外 | ない・読めない | しない（`PSEUDONYM_KEYS_LOAD_ERR`） | — | — |
+
+- 再認証 ID だけの設定（`reauth`）でも鍵のファイルが要るのは、高速再認証の文脈の鍵を、鍵のファイルの鍵から導いた鍵で包むためである（§6.13）。
 
 ### 3.2 起動の順
 
 `internal/auth/run.go` の `Main`:
 
 1. 環境変数を読む（§3.1）。誤りなら終了。
-2. JSON のロガーを作る（項目 `app` は `auth`）。起動のログに、ビルドの版・待ち受け・登録簿のパス・ネットワーク名・予備の共有シークレットの有無・刻印の Vendor-Id と Vendor-Type・要求の期限・同時処理の上限を出す（刻印の値はエッジの設定と突き合わせるため）。予備の共有シークレットがあれば WARN を出す。
+2. JSON のロガーを作る（項目 `app` は `auth`）。起動のログに、ビルドの版・待ち受け・登録簿のパス・ネットワーク名・予備の共有シークレットの有無・刻印の Vendor-Id と Vendor-Type・要求の期限・同時処理の上限・端末に渡す次の ID の設定（`identity_issue`）・鍵のファイルのパス・仮名の期限・高速再認証の回数と期限を出す（刻印の値はエッジの設定と突き合わせるため）。予備の共有シークレットがあれば WARN を出す。
 3. 取得先の登録簿を読む（§7.2）。読めない・形が違う・証明書と鍵が読めないなら `SOURCES_LOAD_ERR` で終了する。読めたら `SOURCES_LOADED`（取得先ごとの ID・名前・URL・タイムアウト・クライアント証明書の期限。鍵のパスは出さない）。取得先が 1 つもなければ WARN（すべての認証を拒否する）。
-4. Valkey につなぐ（PING で確かめる）。つながらなければ `VALKEY_CONN_ERR` で終了。
-5. healthcheck の口を開く（§3.6）。開けなければ `SYS_LISTEN_ERR` で終了。
-6. 部品を組み立てる（取得先の `Service`、エンジン、共有シークレットの解決、`Guard`、ハンドラー、サーバー）。
-7. `SIGHUP` の受け手を動かす（§3.4）。
-8. 遮断器の状態の報告を動かす（§7.7）。
-9. RADIUS の待ち受けを始める。始められない（ポートが使われているなど）なら `SYS_LISTEN_ERR` で終了する。
-10. `SIGTERM`・`SIGINT` で停止する（§3.5）。
+4. 仮名の鍵のファイルを読む（§6.12）。読めたら `PSEUDONYM_KEYS_LOADED`（鍵の数と発行に使う鍵の印。鍵の値は出さない）。ファイルがなく、次の ID を渡さない設定（`none`）なら `PSEUDONYM_KEYS_NONE` を出して続ける（仮名を読まずに動く）。次の ID を渡す設定（`none` 以外）でファイルがないときと、ファイルはあるのに読めない（形が違う、鍵が 1 つもない）ときは `PSEUDONYM_KEYS_LOAD_ERR` で終了する。
+5. Valkey につなぐ（PING で確かめる）。つながらなければ `VALKEY_CONN_ERR` で終了。
+6. healthcheck の口を開く（§3.6）。開けなければ `SYS_LISTEN_ERR` で終了。
+7. 部品を組み立てる（取得先の `Service`、エンジン（仮名の鍵の入れ物と、高速再認証の文脈の保存先を渡す）、共有シークレットの解決、`Guard`、ハンドラー、サーバー）。
+8. `SIGHUP` の受け手を動かす（§3.4）。
+9. 遮断器の状態の報告を動かす（§7.7）。
+10. RADIUS の待ち受けを始める。始められない（ポートが使われているなど）なら `SYS_LISTEN_ERR` で終了する。
+11. `SIGTERM`・`SIGINT` で停止する（§3.5）。
 
 - 終了したら、compose の `restart: always` が起動し直す。起動の失敗の直し方は運用ガイドの 2 章。
 
@@ -220,9 +259,11 @@ auth（Main）
 
 ### 3.4 `SIGHUP` の読み直し
 
-- `SIGHUP` で取得先の登録簿を読み直す（`docker compose kill -s HUP auth`。admin も同じ登録簿を読むので、ふつうは `auth admin` の両方に送る）。
-- 読み直しの規則は §7.2。成功すれば `SOURCES_RELOADED`、失敗すれば `SOURCES_RELOAD_ERR` で、前の登録簿のまま続ける。
-- auth が `SIGHUP` で読み直すのは登録簿だけである（RADIUS クライアントと加入者は Valkey をパケットごとに引くので、読み直しは要らない）。
+- `SIGHUP` で、取得先の登録簿と仮名の鍵のファイルを、この順に読み直す（`docker compose kill -s HUP auth`。admin も同じ登録簿を、acct も同じ鍵のファイルを読むので、変えたものに合わせて `auth admin` か `auth acct` に送る）。片方の読み直しが失敗しても、もう片方は読み直す。
+- 登録簿の読み直しの規則は §7.2。成功すれば `SOURCES_RELOADED`、失敗すれば `SOURCES_RELOAD_ERR` で、前の登録簿のまま続ける。
+- 鍵のファイルの読み直しは、成功すれば `PSEUDONYM_KEYS_RELOADED`（鍵の数と発行に使う鍵の印）で、鍵の組をまるごと差し替える（処理中の要求は、取り出した時点の鍵の組で終わる）。失敗（形が違う、鍵が 1 つもない、次の ID を渡す設定なのにファイルがない）なら `PSEUDONYM_KEYS_LOAD_ERR` で、前の鍵のまま続ける。次の ID を渡さない設定でファイルがなくなっていたときは `PSEUDONYM_KEYS_NONE`（`keeps_previous` に、前の鍵を持ち続けているかを出す）で、このときも前に読んだ鍵は捨てない。鍵を使えなくするには、ファイルを直して読み直すか、auth を起動し直す。
+- 鍵のファイルの中身は、読み直しの前にコマンド `aka-radius pseudonym-key check` で確かめられる（§6.12）。
+- auth が `SIGHUP` で読み直すのは、この 2 つだけである（RADIUS クライアントと加入者は Valkey をパケットごとに引くので、読み直しは要らない。`RADIUS_IDENTITY_ISSUE` などの環境変数は、起動し直さないと変わらない）。
 
 ### 3.5 停止
 
@@ -239,7 +280,8 @@ auth（Main）
 
 - `RADIUS_LOG_MASK_IMSI` が `true` のとき、ログの IMSI を先頭 6 桁と末尾 1 桁を残してマスクする（`internal/logging.MaskIMSI`）。Identity の形（種別の 1 文字 + IMSI + realm）は `MaskUserName` で IMSI の部分だけをマスクする。
 - 既定は `false`（調査のトレーサビリティを優先する。設計概要 §3.1 の 7、運用ガイドの 9 章）。
-- 認証ベクター（RAND・AUTN・XRES・CK・IK）、K_aut、MSK、共有シークレットは、設定によらずログに出さない。
+- マスクするとき、仮名と再認証 ID（数字だけの 16 文字・15 文字でないもの）は、`MaskUserName` が先頭 7 文字と末尾 1 文字を残してマスクする。発行のログ（`PSEUDONYM_ISSUED` の `next_pseudonym`、`REAUTH_ISSUED` の `next_reauth_id`）も同じようにマスクする（`@` より前の 23 文字なので、先頭 7 文字と末尾 1 文字が残る）。マスクする設定では、ログだけで仮名と IMSI を突き合わせることはできない（運用ガイドの 13.8）。
+- 認証ベクター（RAND・AUTN・XRES・CK・IK）、K_encr、K_aut、MK・K_re、MSK、NONCE_S、仮名の鍵、共有シークレットは、設定によらずログに出さない。
 
 ---
 
@@ -370,7 +412,7 @@ UDP 1812
 | State | 2 回目以降の要求でトレースID（EAP の会話のキー） |
 | NAS-Identifier | ルールの評価（§8.5）、ログ、セッション |
 | Called-Station-Id | SSID を取り出してルールの評価に使う（§8.5） |
-| User-Name | 判定には使わない。EAP の Identity と違えばログに出す（`EAP_IDENTITY_MISMATCH`。§6.3） |
+| User-Name | 判定には使わない。EAP の Identity と違えばログに出す（`EAP_IDENTITY_MISMATCH`。§6.3）。仮名・再認証 ID で認証する端末では、AP が EAP の Identity を写すので、User-Name も仮名・再認証 ID になる |
 | Vendor-Specific（刻印） | `RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE` の値をすべて取り出す（信頼の印の確かめはエンジン。§8.4） |
 | Proxy-State | 順を保って応答に写す（§5.5） |
 | 送信元の IP | 刻印の信頼の印、セッションの `nas_ip`（エッジのトンネルの IP） |
@@ -383,12 +425,21 @@ UDP 1812
 
 | 応答 | 付ける属性 |
 |------|-----------|
-| Access-Challenge | EAP-Message（AKA-Identity か AKA-Challenge。253 バイトごとに分ける）、State（トレースID）、Proxy-State、Message-Authenticator |
+| Access-Challenge | EAP-Message（AKA-Identity・AKA-Challenge・AKA-Reauthentication のどれか。253 バイトごとに分ける）、State（トレースID）、Proxy-State、Message-Authenticator |
 | Access-Accept | EAP-Message（EAP-Success）、MS-MPPE-Recv-Key・MS-MPPE-Send-Key、Class、Tunnel-Type・Tunnel-Medium-Type・Tunnel-Private-Group-Id（ルールに VLAN があるとき）、Session-Timeout（ルールにあるとき）、Proxy-State、Message-Authenticator（§8.7） |
 | Access-Reject | EAP-Message（EAP-Failure）、Proxy-State、Message-Authenticator |
 
 - どの拒否でも EAP-Failure の Access-Reject を返す（応えずに再送を待つことはしない。設計概要 §7.2）。応えないのは、パケットそのものを受け付けないとき（共有シークレット不明、Message-Authenticator の不一致、EAP-Message なし、最初の要求が Identity でない）と、`Guard` が捨てたときだけである。
-- EAP の Identifier は、端末の応答の Identifier に 1 を足した値にする。
+- Access-Accept の属性は、フル認証でも高速再認証でも同じである（§8.7。高速再認証では MSK が再認証で導出した新しい値になり、Class も新しいセッションの UUID になる）。
+- EAP の Identifier は、次のとおりにする。
+
+| 送る EAP | Identifier | 理由 |
+|---------|-----------|------|
+| EAP-Request（AKA-Identity・AKA-Challenge・AKA-Reauthentication） | 直前に受けた EAP-Response の Identifier に 1 を足した値 | 新しい要求は、前の要求と違う Identifier にする |
+| EAP-Success・EAP-Failure | 直前に受けた EAP-Response の Identifier と同じ値 | RFC 3748 §4.2（Success・Failure の Identifier は、応える EAP-Response と一致させる） |
+
+- 本PoC からの作りは EAP-Success・EAP-Failure も 1 を足した値で、実機の端末は受けていたが、RFC に合わせて直した（設計概要 §17.1 の PR1。試験の道具 eapaka_test は、一致しないと不合格にする）。
+- EAP のパケットを解析できないときと、EAP の会話の状態がないとき（`EAP_CTX_NOT_FOUND`）の EAP-Failure も、受けた EAP の頭の 2 バイト目から Identifier を読んで同じ値にする。
 
 ### 5.7 Status-Server
 
@@ -417,6 +468,13 @@ UDP 1812
 - エンジン（`engine.EngineImpl.Process`）が 1 つの Access-Request の EAP を処理し、結果（Accept / Reject / Challenge / Drop と、応答の EAP、State、Accept のときの MSK・VLAN・Session-Timeout・セッションの UUID）を返す。
 - State がなければ新しい会話（§6.3）、あれば `eap:{traceId}` を読んで続きを処理する（§6.5）。`eap:` がない（期限切れ、知らない State）なら `EAP_CTX_NOT_FOUND` で拒否する。
 - EAP-AKA / EAP-AKA' のパケットは go-eapaka で解析・組み立てる。EAP-Response/Identity（Type 1）は go-eapaka で解析できないので、バイト列から読む。
+- 1 つの会話は、端末が最初に名乗った ID の種類で 3 つの道に分かれる。どの道でも、受理の処理（§6.13 の「受理の共通化」）は同じである。
+
+| 最初の ID | 道 | ベクター |
+|----------|----|---------|
+| 永続 ID、読める仮名 | フル認証（判定 → ベクターの取得 → AKA-Challenge） | 取る |
+| 読めない仮名、高速再認証をしない再認証 ID | ID の要求（AKA-Identity。§6.4）の後にフル認証 | 取る |
+| 再認証 ID（文脈があり、条件を満たす） | 高速再認証（判定 → AKA-Reauthentication。§6.13） | 取らない |
 
 ### 6.2 EAP のパケット
 
@@ -424,9 +482,9 @@ UDP 1812
 |------|------|
 | Code | 1 Request、2 Response、3 Success、4 Failure |
 | Type | 1 Identity、23 EAP-AKA、50 EAP-AKA' |
-| Subtype（AKA） | 1 Challenge、2 Authentication-Reject、4 Synchronization-Failure、5 Identity、14 Client-Error |
+| Subtype（AKA） | 1 Challenge、2 Authentication-Reject、4 Synchronization-Failure、5 Identity、13 Reauthentication、14 Client-Error |
 
-- EAP-Success / EAP-Failure は 4 バイト（Code・Identifier・Length）で作る。
+- EAP-Success / EAP-Failure は 4 バイト（Code・Identifier・Length）で作る。Identifier は直前に受けた EAP-Response と同じ値（§5.6）。
 - 属性の取り出しは型で探す（`eap.GetAttribute`）。値の長さなどの形の検査は go-eapaka の解析に任せる。
 
 ### 6.3 Identity の取り方と形
@@ -446,20 +504,65 @@ Identity は `<種別の 1 文字><IMSI など>@<realm>` の形で、先頭の�
 |------|------|------|------|
 | `0` | 永続 ID | EAP-AKA | 判定（§8）へ進む |
 | `6` | 永続 ID | EAP-AKA' | 同上 |
-| `2`・`4` | 仮名・再認証 ID | EAP-AKA | フル認証へ誘導（§6.4） |
-| `7`・`8` | 仮名・再認証 ID | EAP-AKA' | 同上 |
+| `2` | 仮名 | EAP-AKA | 鍵で IMSI に戻せれば（§6.12）、永続 ID と同じく判定（§8）へ進む。戻せなければ永続 ID を求める（§6.4） |
+| `7` | 仮名 | EAP-AKA' | 同上 |
+| `4` | 再認証 ID | EAP-AKA | 文脈があり条件を満たせば高速再認証（§6.13）。そうでなければ仮名か永続 ID を求める（§6.4） |
+| `8` | 再認証 ID | EAP-AKA' | 同上 |
 | `1`・`3`・`5` | EAP-SIM | — | 拒否（`EAP_UNSUPPORTED_TYPE`） |
+| NUL（0x00） | 公開鍵で暗号化された永続 ID | — | 拒否（`EAP_IDENTITY_ENCRYPTED`。対応していないので見分けるだけ。中身はログに出さず、長さだけを出す） |
 | ほか、空、realm がない、`@` の前が空 | 不正 | — | 拒否（`EAP_IDENTITY_INVALID`） |
 
-- 永続 ID の IMSI は、先頭の 1 文字を除いた `@` の前の部分である。形（15 桁の数字）はここでは確かめず、`sub:{imsi}` がなければ未登録として拒否する（加入者は管理API で 15 桁の数字を確かめて登録する）。
+- 先頭の文字の割り当ては 3GPP TS 23.003 による。見分ける順は、空 → 先頭が NUL → `@` の有無 → `@` の前が空 → 先頭の文字、である（`eap.ParseIdentity`）。
+- 永続 ID の IMSI は、先頭の 1 文字を除いた `@` の前の部分である。形（15 桁の数字）はここでは確かめず、`sub:{imsi}` がなければ未登録として拒否する（加入者は管理API で 15 桁の数字を確かめて登録する）。仮名から戻した IMSI は、戻すときに 15 桁の数字であることを確かめてある。
 - User-Name と EAP の Identity が違えば `EAP_IDENTITY_MISMATCH`（INFO）を出し、EAP の側を使う。外側の名前を変えない端末でも通るようにするため（本PoC は User-Name を使い、AT_IDENTITY を見なかった）。
-- 鍵の導出に使う Identity（RFC 4187 §7）は、最後に受けた EAP の Identity である。`eap:` の `identity` に残し、再同期でも使う。
+- 鍵の導出に使う Identity（RFC 4187 §7）は、最後に受けた EAP の Identity（端末が送ったままの文字列。realm を含む）である。仮名で始まった認証では仮名、再認証 ID で始まった高速再認証では再認証 ID を、IMSI に置き換えずにそのまま使う。`eap:` の `identity` に残し、再同期と高速再認証の鍵の導出でも使う。
+- 方式（EAP-AKA か EAP-AKA'）は、受けた ID の先頭の文字で決める。ID を求めた後（§6.4）は、新しく受けた ID の先頭の文字で決め直す。
 
-### 6.4 フル認証への誘導
+### 6.4 ID の要求（AKA-Identity）
 
-1. 仮名・再認証 ID を受けたら、`eap:` を作り（`permanent_id_requested`、方式）、EAP-Request/AKA-Identity（AT_PERMANENT_ID_REQ）を Access-Challenge で送る。状態は `WAITING_IDENTITY`。
-2. 端末の EAP-Response/AKA-Identity の AT_IDENTITY を読む。永続 ID なら判定（§8）へ進む。AT_IDENTITY がない・仮名のまま・不正なら拒否し、`eap:` を消す。
-3. 誘導した後の方式は、2 の永続 ID の先頭の文字で決まる。
+受けた ID のままでは認証を進められないとき、EAP-Request/AKA-Identity で端末に別の ID を求める（RFC 4187 §4.1.4・§4.1.5）。本PoC と段階 2 の作りは「仮名・再認証 ID を受けたら、いつも永続 ID を求める」だったが、仮名を読み、高速再認証を行うようにしたので、求めるのは次の場合だけになった。
+
+**求める属性**
+
+| 属性 | 求めるもの | 送る場合 | ログ |
+|------|-----------|---------|------|
+| AT_FULLAUTH_ID_REQ | 仮名か永続 ID（再認証 ID は返さない） | 再認証 ID で始まったが、高速再認証をしない（§6.13 の「フル認証へ落とす条件」） | `EAP_FULLAUTH_ID_REQUESTED` |
+| AT_PERMANENT_ID_REQ | 永続 ID | 仮名を読めない（期限切れ、鍵がない、形が違う。§6.12）。または、AT_FULLAUTH_ID_REQ の応答がまた再認証 ID だった | `EAP_PERMANENT_ID_REQUESTED` |
+
+- AT_ANY_ID_REQ は送らない。
+- 1 つの AKA-Identity に入れる属性は 1 つだけ。Identifier は、受けた EAP-Response の Identifier に 1 を足した値。
+
+**受けた ID と次の動き**（`engine.routeIdentity`。最初の要求でも、AKA-Identity の応答でも、同じ関数で振り分ける）
+
+| 受けた ID | 最初の要求 | AT_FULLAUTH_ID_REQ の応答 | AT_PERMANENT_ID_REQ の応答 |
+|----------|-----------|--------------------------|---------------------------|
+| 永続 ID | 判定（§8）とフル認証 | 同左 | 同左 |
+| 仮名（読める） | IMSI に戻して、判定とフル認証 | 同左 | 同左 |
+| 仮名（読めない） | AT_PERMANENT_ID_REQ を送る | AT_PERMANENT_ID_REQ を送る | 拒否 |
+| 再認証 ID | 高速再認証を試みる（§6.13）。しないなら AT_FULLAUTH_ID_REQ を送る | AT_PERMANENT_ID_REQ を送る | 拒否 |
+
+- ID を求めるのは、1 つの会話で多くても 2 回である（AT_FULLAUTH_ID_REQ → AT_PERMANENT_ID_REQ の順。逆の順には送らない）。
+- AT_FULLAUTH_ID_REQ の応答がまた再認証 ID でも、すぐには拒否せずに AT_PERMANENT_ID_REQ を送る（3GPP TS 33.234 §6.4.2 の順。同じ ID を返す端末の作りがあるため。設計概要 §17.1）。
+- AKA-Identity の応答で再認証 ID を受けても、高速再認証は始めない（高速再認証は、最初の要求の再認証 ID だけで始める）。
+
+**手順**（`engine.requestIdentity`）
+
+1. `eap:` を作る（最初の要求のとき）か書き足す（2 回目の要求のとき）。`stage` は `WAITING_IDENTITY`、`eap_type` は受けた ID の方式、求めた種類の印（`fullauth_id_requested` か `permanent_id_requested`）を立てる。
+2. EAP-Request/AKA-Identity を Access-Challenge で送る（State はトレースID）。
+3. 端末の EAP-Response/AKA-Identity の AT_IDENTITY を読み（`EAP_IDENTITY_RECEIVED`。`identity_type` に `permanent`・`pseudonym`・`reauth`）、上の表で振り分ける。
+
+**拒否の条件**（どれも EAP-Failure の Access-Reject を返す。`eap:` は、断りのないかぎり消す）
+
+| 条件 | ログ |
+|------|------|
+| AKA-Identity の応答に AT_IDENTITY がない | `EAP_IDENTITY_INVALID` |
+| 応答の ID が不正・EAP-SIM・公開鍵で暗号化された永続 ID | `EAP_IDENTITY_INVALID`・`EAP_UNSUPPORTED_TYPE`・`EAP_IDENTITY_ENCRYPTED`（§6.3） |
+| 永続 ID を求めたのに、読めない仮名か再認証 ID が返った | `EAP_IDENTITY_INVALID`（`identity_type` に返った種類） |
+| `WAITING_IDENTITY` でないときに AKA-Identity の応答が届いた | `EAP_UNEXPECTED_IDENTITY`（`eap:` は消さない。§6.5） |
+| 端末が Client-Error で答えた（永続 ID の要求に応じない端末。RFC 4187 §4.1.6） | `EAP_CLIENT_ERROR` |
+
+- 永続 ID の要求に応じない端末は、仮名を読めなくなると認証できなくなる。仮名の対応表を持たず鍵で読む作り（§6.12）にしたのは、Valkey を戻したときにこの締め出しを起こさないためである。
+- 方式は、応答の ID の先頭の文字で決め直す（§6.3）。
 
 ### 6.5 状態機械
 
@@ -469,30 +572,43 @@ Identity は `<種別の 1 文字><IMSI など>@<realm>` の形で、先頭の�
 
 | 状態 | 意味 | `stage` に書くか |
 |------|------|-----------------|
-| `NEW` | 仮名・再認証 ID を受けて `eap:` を作った直後 | 書く（すぐに `WAITING_IDENTITY` に変える） |
-| `WAITING_IDENTITY` | AT_PERMANENT_ID_REQ を送り、永続 ID を待っている | 書く |
-| `IDENTITY_RECEIVED` | 永続 ID を受け、判定を通った。ベクターを取る前 | 書く |
+| `NEW` | 会話の始まり（`eap:` を作る前） | 書かない |
+| `WAITING_IDENTITY` | AKA-Identity（AT_FULLAUTH_ID_REQ か AT_PERMANENT_ID_REQ）を送り、ID を待っている。1 回目か 2 回目かは、`eap:` の `fullauth_id_requested`・`permanent_id_requested` で分かる（§6.4） | 書く |
+| `IDENTITY_RECEIVED` | 永続 ID か読める仮名を受け、判定を通った。ベクターを取る前 | 書く |
 | `WAITING_VECTOR` | 取得先に要求している | 書かない（1 つの要求の処理の中で終わる） |
 | `CHALLENGE_SENT` | AKA-Challenge を送り、端末の応答を待っている | 書く |
 | `RESYNC_SENT` | 再同期のベクターを要求している | 書かない（同上） |
+| `REAUTH_SENT` | AKA-Reauthentication を送り、端末の応答を待っている（高速再認証。§6.13） | 書く |
 | `SUCCESS`・`FAILURE` | 終わり | 書かない（`eap:` を消す） |
 
-- 書かない状態は、遷移表（`eap.ValidateTransition`）の検査のためだけにある。
+- 書かない状態は、遷移表（`eap.ValidateTransition`）の検査のためだけにある。状態の名前の一覧（`validStates`。`eap.IsValidState`）には、`REAUTH_SENT` を含めて上の状態をすべて入れてある。
+- 遷移表（`internal/auth/eap/statemachine.go`）はフル認証の道だけを持ち、エンジンが遷移表で確かめるのは「判定を通った → ベクターを要求する」の 1 か所である。ID の要求の 2 回目と `REAUTH_SENT` の遷移は、エンジンが `stage` と受けた Subtype を直接比べて確かめる（下の「State ありの要求の振り分け」）。
 - どの状態でも、`eap:` の TTL（60 秒）を過ぎれば会話は消え、次の要求は `EAP_CTX_NOT_FOUND` で拒否になる。
 
 **遷移**
 
 ```
 （State なし）
-  ├─ 永続 ID（0・6）─> 判定（§8）─┬─ 通る ─> IDENTITY_RECEIVED ─> ベクター取得 ─┬─ 成功 ─> CHALLENGE_SENT
-  │                               │                                            └─ 失敗 ─> FAILURE
-  │                               └─ 当たる ─> FAILURE
-  ├─ 仮名・再認証 ID（2・4・7・8）─> NEW ─> WAITING_IDENTITY
-  └─ EAP-SIM・不正 ─> FAILURE
+  ├─ 永続 ID（0・6）、読める仮名（2・7）
+  │     ─> 判定（§8）─┬─ 通る ─> IDENTITY_RECEIVED ─> ベクター取得 ─┬─ 成功 ─> CHALLENGE_SENT
+  │                   │                                            └─ 失敗 ─> FAILURE
+  │                   └─ 当たる ─> FAILURE
+  ├─ 読めない仮名（2・7）─> WAITING_IDENTITY（AT_PERMANENT_ID_REQ）
+  ├─ 再認証 ID（4・8）
+  │     ├─ 文脈があり、条件を満たす ─> 判定（§8）─┬─ 通り、テナントとルールが同じ ─> REAUTH_SENT
+  │     │                                        ├─ 通るが、テナントかルールが違う ─> WAITING_IDENTITY（AT_FULLAUTH_ID_REQ）
+  │     │                                        └─ 当たる ─> FAILURE
+  │     └─ 文脈がない・条件を満たさない ─> WAITING_IDENTITY（AT_FULLAUTH_ID_REQ）
+  └─ EAP-SIM・公開鍵で暗号化された永続 ID・不正 ─> FAILURE
 
-WAITING_IDENTITY
-  ├─ AKA-Identity の AT_IDENTITY が永続 ID ─> 判定（§8）へ（上と同じ）
-  └─ AT_IDENTITY なし・仮名・不正 ─> FAILURE
+WAITING_IDENTITY（AT_FULLAUTH_ID_REQ の後。ID の要求の 1 回目）
+  ├─ 永続 ID、読める仮名 ─> 判定（§8）へ（上と同じ）
+  ├─ 読めない仮名、再認証 ID ─> WAITING_IDENTITY（AT_PERMANENT_ID_REQ。ID の要求の 2 回目）
+  └─ AT_IDENTITY なし・不正 ─> FAILURE
+
+WAITING_IDENTITY（AT_PERMANENT_ID_REQ の後）
+  ├─ 永続 ID、読める仮名 ─> 判定（§8）へ（上と同じ）
+  └─ 読めない仮名、再認証 ID、AT_IDENTITY なし・不正 ─> FAILURE
 
 CHALLENGE_SENT
   ├─ AKA-Challenge ─┬─ AT_MAC・AT_RES が正しく、状態がまだ active ─> SUCCESS（Access-Accept）
@@ -500,6 +616,15 @@ CHALLENGE_SENT
   ├─ Synchronization-Failure ─┬─ 再同期がまだ 0 回 ─ 取り直し ─┬─ 成功 ─> CHALLENGE_SENT（新しい Challenge）
   │                           │                              └─ 失敗 ─> FAILURE
   │                           └─ 1 回済み ─> FAILURE（AUTH_RESYNC_LIMIT）
+  ├─ Authentication-Reject ─> FAILURE
+  └─ Client-Error ─> FAILURE
+
+REAUTH_SENT
+  ├─ AKA-Reauthentication ─┬─ AT_MAC とカウンターが正しく、状態がまだ active ─> SUCCESS（Access-Accept）
+  │                        ├─ AT_MAC とカウンターは正しいが AT_COUNTER_TOO_SMALL つき
+  │                        │     ─> ベクター取得 ─┬─ 成功 ─> CHALLENGE_SENT（同じ会話でフル認証）
+  │                        │                     └─ 失敗 ─> FAILURE
+  │                        └─ それ以外 ─> FAILURE（REAUTH_FAILED）
   ├─ Authentication-Reject ─> FAILURE
   └─ Client-Error ─> FAILURE
 ```
@@ -510,13 +635,15 @@ CHALLENGE_SENT
 |---------------|-------------|------|---------------|
 | Challenge | `CHALLENGE_SENT` | §6.7・§6.8 の検証 | 拒否（`EAP_STATE_ERR`） |
 | Synchronization-Failure | `CHALLENGE_SENT` | §6.9 の再同期 | 拒否（`EAP_STATE_ERR`） |
-| Identity | `WAITING_IDENTITY` | §6.4 の 2 | 拒否（`EAP_UNEXPECTED_IDENTITY`） |
+| Identity | `WAITING_IDENTITY` | §6.4 の振り分け | 拒否（`EAP_UNEXPECTED_IDENTITY`） |
+| Reauthentication | `REAUTH_SENT` | §6.13 の応答の検証 | 拒否（`EAP_STATE_ERR`） |
 | Authentication-Reject | どれでも | 拒否し `eap:` を消す（`EAP_AUTH_REJECT`） | — |
 | Client-Error | どれでも | 拒否し `eap:` を消す（`EAP_CLIENT_ERROR`） | — |
 | ほか | — | 拒否（`EAP_UNKNOWN_SUBTYPE`） | — |
 | 解析できない | — | 拒否（`EAP_PARSE_ERR`） | — |
 
 - 遷移表の内部の検査に失敗したときも `EAP_STATE_ERR`（ERROR）で拒否する。
+- 状態が違うときの拒否では `eap:` を消さない（TTL に任せる）。`REAUTH_SENT` で AKA-Challenge や Synchronization-Failure の応答が届いたとき、`CHALLENGE_SENT` で AKA-Reauthentication の応答が届いたときも、この拒否になる。
 
 ### 6.6 EAP の会話の状態（`eap:{traceId}`）
 
@@ -524,32 +651,51 @@ CHALLENGE_SENT
 |------|------|--------|
 | `stage` | 状態（§6.5） | 毎回 |
 | `eap_type` | 23（EAP-AKA）か 50（EAP-AKA'） | 作るとき |
-| `permanent_id_requested` | フル認証へ誘導したか | 誘導のとき |
-| `imsi`、`identity` | IMSI と、鍵の導出に使う Identity | 判定を通ったとき |
+| `fullauth_id_requested`、`permanent_id_requested` | AT_FULLAUTH_ID_REQ・AT_PERMANENT_ID_REQ で ID を求めたか（§6.4） | ID を求めたとき |
+| `imsi`、`identity` | IMSI（仮名は戻した値、高速再認証は文脈の値）と、鍵の導出に使う Identity（端末が送ったまま。§6.3） | 判定を通ったとき |
 | `source_id` | 取得先の ID（再同期で同じ取得先に要求する） | 判定を通ったとき、ベクターを取ったとき |
 | `tenant_id`、`rule_index` | 刻印のテナントと、採ったルールの番号 | 判定を通ったとき |
 | `vlan_id`、`session_timeout` | 採ったルールの値（0 なら Accept に付けない） | 判定を通ったとき |
-| `rand`、`autn`、`xres`、`k_aut`、`msk` | ベクターと導出した鍵（16 進） | ベクターを取ったとき |
+| `rand`、`autn`、`xres`、`k_aut`、`msk` | ベクターと導出した鍵（16 進）。高速再認証の会話では、`k_aut` に文脈の K_aut を入れ、`rand`・`autn`・`xres`・`msk` は使わない（MSK は応答を確かめた後に導出する） | ベクターを取ったとき（高速再認証は要求を送るとき） |
 | `resync_count` | 再同期の回数 | 再同期のとき |
+| `next_reauth_id` | この会話で端末に渡した次の再認証 ID（`@` より前）。渡していなければ空。受理のときに、この ID で文脈を置く（§6.13） | Challenge・AKA-Reauthentication を送るとき |
+| `k_encr`、`reauth_key` | 文脈に置く鍵（16 進）。`reauth_key` は EAP-AKA では MK、EAP-AKA' では K_re。フル認証の会話では、再認証 ID を渡したときだけ入れる（渡していなければ空） | 同上 |
+| `counter`、`nonce_s` | 進行中の高速再認証で送った AT_COUNTER と AT_NONCE_S（応答の検証と MSK の導出に使う） | AKA-Reauthentication を送るとき |
+| `reauth_count`、`full_auth_at` | 文脈から引き継いだ、フル認証の後に済んだ高速再認証の回数と、フル認証の時刻（Unix 秒）。次の文脈に引き継ぐ | 同上 |
 
 - 作るときと書き足すたびに TTL を 60 秒に延ばす。Accept・拒否で消す（一部の拒否では消さずに TTL に任せる）。
-- K_aut・MSK・XRES を Valkey に置くので、Valkey はホストの外に出さない（D-08）。
+- K_encr・K_aut・MK・K_re・MSK・XRES を Valkey に置くので、Valkey はホストの外に出さない（D-08）。`eap:` の中の鍵は包まない（60 秒で消える）。期限の長い高速再認証の文脈（`reauth:`）の鍵は包んで持つ（§6.13）。
+- 項目の一覧と型は D-02、構造体は `internal/auth/session/context.go`。
 
 ### 6.7 EAP-AKA
 
 | 手順 | 内容 |
 |------|------|
-| 鍵の導出 | MK = SHA1(Identity ‖ IK ‖ CK) から FIPS 186-2 の PRF で K_encr・K_aut（16 バイト）・MSK（64 バイト）・EMSK（RFC 4187 §7。go-eapaka） |
-| Challenge | AT_RAND、AT_AUTN、AT_MAC（K_aut で HMAC-SHA1-128） |
+| 鍵の導出 | MK = SHA1(Identity ‖ IK ‖ CK)（20 バイト）から FIPS 186-2 の PRF で K_encr（16 バイト）・K_aut（16 バイト）・MSK（64 バイト）・EMSK（RFC 4187 §7。go-eapaka）。高速再認証のために残す鍵は MK・K_encr・K_aut（§6.13） |
+| Challenge | AT_RAND、AT_AUTN、（次の ID を渡すとき）AT_IV・AT_ENCR_DATA、AT_MAC（K_aut で HMAC-SHA1-128） |
 | 応答の検証 | AT_MAC → AT_RES の長さ → AT_RES の値（定数時間で比べる） |
+
+**次の ID の受け渡し（AT_IV・AT_ENCR_DATA）**: `RADIUS_IDENTITY_ISSUE` が `none` でなければ、フル認証の Challenge と再同期の後の Challenge に、次の仮名（AT_NEXT_PSEUDONYM）と次の再認証 ID（AT_NEXT_REAUTH_ID）を載せる（`engine.nextIdentities`。EAP-AKA' も同じ）。
+
+| 項目 | 内容 |
+|------|------|
+| 載せるもの | 設定に従い、AT_NEXT_PSEUDONYM（§6.12）と AT_NEXT_REAUTH_ID（§6.13）の片方か両方。どちらも作れなかったときは、AT_IV・AT_ENCR_DATA ごと付けない |
+| 暗号化 | AT_ENCR_DATA の中身を K_encr で暗号化する（AES-128 の CBC。RFC 4187 §10.12。go-eapaka）。平文では送らない |
+| AT_IV | 16 バイトの乱数。Challenge のたびに新しく作る（再同期の後の Challenge でも作り直す） |
+| 置く場所 | AT_MAC の前（AT_MAC は AT_IV・AT_ENCR_DATA を含むパケット全体にかかる） |
+| realm | 仮名には付けない（端末が付ける）。再認証 ID には、端末が名乗った ID の realm を付ける（端末は受けた値をそのまま使う。RFC 4187 §4.1.1.7・§5.3） |
+| 作れないとき | 仮名は `PSEUDONYM_ISSUE_ERR`、再認証 ID は `REAUTH_ISSUE_ERR`（どちらも WARN）を出し、渡さずに認証を続ける。乱数や暗号化の失敗は `PSEUDONYM_ISSUE_ERR` |
+| 確定の時点 | 仮名は、Challenge に載せた時点で有効である（対応表がなく、鍵で読めるため）。再認証 ID は、この認証が受理された時点で文脈を置いて有効になる（§6.13）。認証が失敗すれば、渡した再認証 ID は使えない |
+
+- 端末の応答（EAP-Response/AKA-Challenge）の AT_IV・AT_ENCR_DATA は読まない。
 
 ### 6.8 EAP-AKA'
 
 | 手順 | 内容 |
 |------|------|
 | CK'・IK' | **取得先が導出して返す**（`EAP_AKA_PRIME` で要求し、`anId` にネットワーク名を入れる。契約 §6.4）。auth は導出しない |
-| 鍵の導出 | MK = PRF'(IK' ‖ CK', "EAP-AKA'" ‖ Identity) から K_encr・K_aut（32 バイト）・K_re・MSK・EMSK（RFC 5448 §3.3。go-eapaka） |
-| Challenge | AT_RAND、AT_AUTN、AT_KDF_INPUT（ネットワーク名。`anId` と同じ値）、AT_KDF（1）、AT_MAC（K_aut で HMAC-SHA-256-128） |
+| 鍵の導出 | MK = PRF'(IK' ‖ CK', "EAP-AKA'" ‖ Identity) から K_encr（16 バイト）・K_aut（32 バイト）・K_re（32 バイト）・MSK・EMSK（RFC 5448 §3.3。go-eapaka）。高速再認証のために残す鍵は K_re・K_encr・K_aut（§6.13） |
+| Challenge | AT_RAND、AT_AUTN、AT_KDF_INPUT（ネットワーク名。`anId` と同じ値）、AT_KDF（1）、（次の ID を渡すとき）AT_IV・AT_ENCR_DATA（§6.7 と同じ。K_encr で暗号化）、AT_MAC（K_aut で HMAC-SHA-256-128） |
 | 応答の検証 | AT_KDF（ないか、1 つで値が 1 なら受ける。ほかは拒否）→ AT_MAC → AT_RES の長さ → AT_RES の値 |
 
 - ネットワーク名は全体で 1 つ（`RADIUS_EAP_AKA_PRIME_NETWORK_NAME`、既定 `WLAN`。設計概要の決定事項 3）。取得先が許していない `anId` なら、取得先は 400 か 403 を返す（§7.6）。
@@ -562,6 +708,8 @@ CHALLENGE_SENT
 3. 直前の Challenge の RAND（`eap:` の `rand`）と AUTS で、同じ取得先（`eap:` の `source_id`）からベクターを取り直す（契約 §8）。
 4. 新しいベクターで鍵を導出し（Identity は `eap:` の `identity`）、`eap:` を更新して（`resync_count` を 1 足す）、新しい Challenge を送る（`EAP_RESYNC_CHALLENGE`）。
 
+- 再同期の後の Challenge では、鍵（K_encr）が変わるので、次の仮名と再認証 ID も新しく作り直して載せる（§6.7。`eap:` の `next_reauth_id`・`k_encr`・`reauth_key` も新しい値で置き換える）。前の Challenge に載せた仮名は、端末が復号していれば期限まで読める。前の Challenge に載せた再認証 ID は、文脈を置かないので使えない。再認証 ID に付ける realm は、最初の Challenge と同じく端末が名乗った ID の realm で、`eap:` の `identity` を解析し直して取る（解析できなければ `EAP_CTX_INVALID` で拒否する）。
+- 高速再認証（`REAUTH_SENT`）で Synchronization-Failure は受けない（ベクターを使わないので起きない。届けば `EAP_STATE_ERR` で拒否する）。AT_COUNTER_TOO_SMALL からフル認証に落ちた後の Challenge（`CHALLENGE_SENT`）では、ふつうのフル認証と同じく再同期を受ける。
 - 上限を 1 回にしたのは、SQN_MS に合わせた後のベクターは受け入れられるはずで、2 回目の同期の失敗は設定の誤り（取得先の食い違いなど）を示すため。何度も取り直すと取得先の SQN を無駄に進める（本PoC は 32 回）。
 - 再同期でも、取得先の拒否・誤りは §7.6 のとおり拒否する。
 
@@ -569,12 +717,24 @@ CHALLENGE_SENT
 
 | `event_id` | レベル | 内容 |
 |-----------|--------|------|
-| `EAP_IDENTITY_RECEIVED` | INFO | EAP-Response/Identity を受けた |
+| `EAP_IDENTITY_RECEIVED` | INFO | EAP-Response/Identity を受けた。AKA-Identity の応答で AT_IDENTITY を受けた（`identity`、`identity_type`） |
 | `EAP_IDENTITY_MISMATCH` | INFO | EAP の Identity と User-Name が違う |
-| `EAP_IDENTITY_INVALID`・`EAP_UNSUPPORTED_TYPE` | WARN | Identity が不正・EAP-SIM |
+| `EAP_IDENTITY_INVALID`・`EAP_UNSUPPORTED_TYPE` | WARN | Identity が不正・EAP-SIM。永続 ID を求めたのに読めない仮名・再認証 ID が返った |
+| `EAP_IDENTITY_ENCRYPTED` | WARN | 公開鍵で暗号化された永続 ID を受けた（対応していない。`length` だけを出す） |
 | `EAP_NOT_IDENTITY` | WARN | 最初の要求が Identity でない（Drop） |
+| `EAP_FULLAUTH_ID_REQUESTED`・`EAP_PERMANENT_ID_REQUESTED` | INFO | AKA-Identity で、仮名か永続 ID・永続 ID を求めた（`identity_type` は受けた ID の種類、`eap_type`） |
+| `PSEUDONYM_ACCEPTED` | INFO | 仮名を IMSI に戻した（IMSI、`identity`、`key_indicator`、`issued_at`） |
+| `PSEUDONYM_UNREADABLE` | INFO | 仮名を読めないので永続 ID を求める（`reason` は `no_keys`・`expired`・`unknown_key`・`invalid`・`format`。§6.12） |
+| `PSEUDONYM_ISSUED` | INFO | 次の仮名を Challenge に載せた（IMSI、`next_pseudonym`、`key_indicator`） |
+| `PSEUDONYM_ISSUE_ERR`・`REAUTH_ISSUE_ERR` | WARN | 次の仮名・再認証 ID を作れない（渡さずに続ける）。`REAUTH_ISSUE_ERR` は、フル認証の Challenge でも高速再認証の要求でも出る |
 | `EAP_CHALLENGE_SENT`・`EAP_RESYNC_CHALLENGE` | INFO | Challenge・再同期の Challenge を送った（`source_id`） |
-| `AUTH_SUCCESS` | INFO | Access-Accept（IMSI、`tenant_id`、`rule_index`、`nas_identifier`、`session_id`） |
+| `AUTH_SUCCESS` | INFO | フル認証の Access-Accept（IMSI、`tenant_id`、`rule_index`、`nas_identifier`、`session_id`） |
+| `REAUTH_STARTED` | INFO | AKA-Reauthentication を送った（IMSI、`eap_type`、`identity`、`counter`、`reauth_count`） |
+| `REAUTH_SUCCESS` | INFO | 高速再認証の Access-Accept（項目は `AUTH_SUCCESS` と同じ） |
+| `REAUTH_ISSUED` | INFO | 受理のときに、渡した再認証 ID の文脈を置いた（IMSI、`next_reauth_id`、`counter`、`reauth_count`）。文脈を置かなかったとき（置けない、期限まで残りが 1 秒に満たない）は出ない |
+| `REAUTH_FALLBACK` | INFO | 高速再認証をせず、フル認証にする（`reason`。§6.13） |
+| `REAUTH_FAILED` | WARN | 高速再認証の応答の検証の失敗（`reason`。§6.13） |
+| `REAUTH_STORE_ERR` | ERROR / WARN | 文脈を読めない（ERROR。フル認証にする）・置けない（WARN。Accept は返し、次はフル認証になる） |
 | `AUTH_MAC_INVALID`・`AUTH_RES_MISMATCH`・`AUTH_VERIFY_FAIL` | WARN | Challenge の応答の検証の失敗 |
 | `AUTH_RESYNC_LIMIT` | WARN | 再同期の上限を超えた |
 | `EAP_AUTH_REJECT`・`EAP_CLIENT_ERROR` | WARN | 端末が Authentication-Reject・Client-Error を返した |
@@ -582,16 +742,260 @@ CHALLENGE_SENT
 | `EAP_CTX_NOT_FOUND` | WARN | `eap:` がない |
 | `EAP_CTX_CREATE_ERR`・`EAP_CTX_UPDATE_ERR`・`EAP_CTX_DECODE_ERR`・`EAP_CTX_INVALID`・`EAP_BUILD_ERR` | ERROR | `eap:` の読み書き・パケットの組み立ての失敗 |
 
+- 鍵のファイルの読み込みのログ（`PSEUDONYM_KEYS_LOADED`・`PSEUDONYM_KEYS_RELOADED`・`PSEUDONYM_KEYS_NONE`・`PSEUDONYM_KEYS_LOAD_ERR`）は §6.12。
+- `event_id` の一覧と項目の正は D-04。調べ方は O-05。
+
 ### 6.11 RFC の参照
 
 | RFC | 節 | 内容 |
 |-----|----|------|
+| RFC 3748 | §4.2 | EAP-Success・EAP-Failure の Identifier（応える EAP-Response と一致させる） |
 | RFC 3748 | §5.1 | EAP-Response/Identity |
-| RFC 4187 | §4.1.6 | AT_PERMANENT_ID_REQ |
+| RFC 4187 | §4.1.1 | 永続 ID・仮名・再認証 ID、realm の扱い（§4.1.1.7 は仮名と再認証 ID の作り方） |
+| RFC 4187 | §4.1.4・§4.1.5 | 会話の始めのサーバーの動き、AKA-Identity の要求（AT_PERMANENT_ID_REQ・AT_FULLAUTH_ID_REQ）と端末の応じ方 |
+| RFC 4187 | §4.1.6 | 永続 ID の要求に応じない端末 |
+| RFC 4187 | §5 | 高速再認証（§5.1 カウンター、§5.3 再認証 ID、§5.4 手順、§5.5 カウンターが小さすぎるとき） |
 | RFC 4187 | §6.3.1 | 再同期（AT_AUTS） |
-| RFC 4187 | §7 | EAP-AKA の鍵の導出 |
+| RFC 4187 | §7 | EAP-AKA の鍵の導出（フル認証と高速再認証） |
 | RFC 4187 | §9.2 | AKA-Identity と AT_IDENTITY |
-| RFC 5448 | §3.1〜§3.4 | AT_KDF_INPUT、AT_KDF、PRF'、EAP-AKA' の鍵の導出 |
+| RFC 4187 | §9.7・§9.8 | AKA-Reauthentication の要求と応答 |
+| RFC 4187 | §10.10〜§10.12 | AT_NEXT_PSEUDONYM、AT_NEXT_REAUTH_ID、AT_IV・AT_ENCR_DATA・AT_PADDING |
+| RFC 4187 | §10.15〜§10.18 | AT_MAC（AKA-Reauthentication の応答は NONCE_S を足して計算する）、AT_COUNTER、AT_COUNTER_TOO_SMALL、AT_NONCE_S |
+| RFC 5448 | §3.1〜§3.4 | AT_KDF_INPUT、AT_KDF、PRF'、EAP-AKA' の鍵の導出（§3.3 に高速再認証の鍵の導出） |
+| RFC 9048 | §3.3 | RFC 5448 を改めた版の、EAP-AKA' の鍵の導出（使う範囲は RFC 5448 と同じ） |
+| 3GPP TS 23.003 | — | Identity の先頭の文字の割り当て |
+| 3GPP TS 33.234 | §6.4 | 仮名の作り方の考え方（§6.4.2 は ID を求める順） |
+
+### 6.12 仮名（`internal/pseudonym`）
+
+無線の区間に IMSI（永続 ID）が流れる回数を減らすために、フル認証のたびに次の仮名を端末に渡し、次の認証では仮名を受ける（設計概要 §8.5）。
+
+**考え方**
+
+- 「仮名 → IMSI」の対応表を持たない。IMSI をサーバーの鍵で暗号化したものを仮名にする（3GPP TS 33.234 §6.4 と同じ考え方）。
+- 対応表がないので、Valkey を戻しても・消しても、発行済みの仮名は読める。永続 ID の要求に応じない端末（§6.4）が、表の巻き戻りで締め出されることがない。代わりに、鍵のファイルを失うと、発行済みの仮名はすべて読めなくなる。
+- 仮名は認証の材料ではない（この後に EAP-AKA の認証がある）。でたらめな値と改ざんは、戻した平文の形で見分けて「読めない」として扱う。読めなくても拒否はせず、永続 ID を求める。
+
+**形**
+
+| 項目 | 内容 |
+|------|------|
+| 長さ | 23 文字（`@` より前）: 先頭の 1 文字 ＋ base64url（詰め物なし）の 22 文字 |
+| 先頭の 1 文字 | EAP-AKA は `2`、EAP-AKA' は `7`（3GPP TS 23.003）。暗号化の中には含めない |
+| 22 文字の中身 | 鍵の印 4 ビット ‖ AES-256 で暗号化した 1 ブロック（128 ビット）の 132 ビット |
+| ブロックの平文（16 バイト） | IMSI 8 バイト（1 桁 4 ビット。15 桁の前の 4 ビットは 1 で埋める）‖ 発行の時刻 3 バイト（Unix 時間を「時」に切り捨てた値）‖ 乱数 5 バイト |
+| realm | 付けずに渡す（端末が付ける） |
+| TS 33.234 との違い | 鍵は AES-256、発行の時刻を入れる（期限を鍵の入れ替えと切り離す）、文字は base64url |
+
+- 乱数を含むので、同じ IMSI でも発行のたびに違う値になる。期限の内なら、前に発行した仮名も通る（1 つの IMSI に有効な仮名を 1 つに絞れない。使った仮名を無効にすることもできない）。
+- IMSI は 15 桁の数字に限る（加入者の登録の決まりと同じ）。
+
+**発行**（`Keyring.Issue`。エンジンの `nextIdentities`）
+
+- `RADIUS_IDENTITY_ISSUE` が `pseudonym` か `both` のとき、フル認証の Challenge と再同期の後の Challenge で発行し、AT_NEXT_PSEUDONYM として AT_ENCR_DATA に載せる（§6.7）。高速再認証の要求（AKA-Reauthentication）には仮名を載せない。
+- 鍵のファイルの最後の行の鍵（発行に使う鍵）で暗号化し、その鍵の印を先頭の 4 ビットに入れる。
+- 仮名で始まった認証でも、永続 ID で始まった認証でも、同じように次の仮名を発行する。
+- 発行できなくても認証は続ける（`PSEUDONYM_ISSUE_ERR`）。発行したら `PSEUDONYM_ISSUED`（`next_pseudonym` に発行した値）。
+
+**読み取り**（`Keyring.Open`。エンジンの `openPseudonym`）
+
+次の順に確かめ、どれかに当たれば「読めない」として永続 ID を求める（`PSEUDONYM_UNREADABLE`。§6.4）。
+
+| 順 | 確かめること | `reason` |
+|----|-------------|----------|
+| 1 | 鍵の組がある（鍵のファイルを読めている） | `no_keys` |
+| 2 | 23 文字で、先頭が `2` か `7`、残りが base64url として正しい | `format` |
+| 3 | 鍵の印に当たる鍵がある | `unknown_key` |
+| 4 | 復号した平文の IMSI の部分が、埋め（1111）と 15 桁の数字になっている | `invalid` |
+| 5 | 発行の時刻が、今より 1 時間を超えて先でない | `invalid` |
+| 6 | 発行の時刻から `RADIUS_PSEUDONYM_MAX_AGE` を過ぎていない（`0` なら確かめない） | `expired` |
+
+- 読めたら `PSEUDONYM_ACCEPTED`（戻した IMSI、鍵の印、発行の時刻）を出し、戻した IMSI で永続 ID と同じ判定（§8）をしてフル認証に進む。鍵の導出に使う Identity は、端末が送った仮名（realm つき）のままである（§6.3）。
+- 読み取りは `RADIUS_IDENTITY_ISSUE` によらない。鍵のファイルがあれば、発行をやめた後（`none`・`reauth`）でも発行済みの仮名は読む。
+- 違う鍵やでたらめな値を復号すると、埋めと 15 桁の数字（4 ビット × 16 の決まった形）にはほぼならないので、4 で外れる。まれに形が合っても、その IMSI が登録されていなければ判定で拒否になり、登録されていても、その加入者の鍵を持たない端末は EAP-AKA の認証を通れない。
+- 5 の 1 時間は、発行の時刻を「時」に切り捨てていることと、時計のずれの分の余裕である。
+
+**鍵のファイルと世代**（`RADIUS_PSEUDONYM_KEYS_FILE`。compose は `deployments/pseudonym/keys`）
+
+| 項目 | 内容 |
+|------|------|
+| 形 | 1 行に 1 つ、`<鍵の印>=<鍵>`。鍵の印は 0〜15 の 10 進、鍵は 64 桁の 16 進（AES-256）。`#` で始まる行と空の行は読み飛ばす |
+| 発行に使う鍵 | 最後の行の鍵。ほかの行の鍵は、読むだけに使う |
+| 誤り | 形が違う行、範囲の外の鍵の印、同じ鍵の印が 2 回、鍵が 1 つもない。1 行でも誤りがあれば全体を誤りにする（誤りの文とログに、鍵の値は出さない） |
+| 世代の数 | 鍵の印が 4 ビットなので、同時に置けるのは 16 まで |
+| 読む時 | 起動のとき（§3.2）と `SIGHUP`（§3.4）。読み直しは鍵の組をまるごと差し替える |
+| 置き方 | ディレクトリ `deployments/pseudonym/` を auth と acct に読み取り専用でマウントする（ファイルがなくても起動できるように、secrets ではなくディレクトリにした。D-08）。中身は git で管理しない |
+
+- 入れ替えは「新しい鍵を最後の行に足して `SIGHUP`（古い鍵は残す）→ 仮名の期限が過ぎたら古い鍵の行を消して `SIGHUP`」の順で行う。古い鍵を先に消すと、その鍵で発行した仮名が `unknown_key` で読めなくなり、永続 ID を求めることになる。手順は運用ガイドの 13.3。
+- 鍵の行はコマンド `aka-radius pseudonym-key gen -indicator <鍵の印>` で作る（標準出力に 1 行。鍵そのものなので、画面に出さずにファイルに直接足す）。ファイルの検査は `aka-radius pseudonym-key check`（鍵の数と、発行に使う鍵の印を出す。鍵の値は出さない）。
+- 鍵のファイルは Valkey のバックアップに入れず、別の場所に保管する（Valkey のバックアップだけでは、仮名を IMSI に戻せず、高速再認証の文脈の鍵も取り出せないようにするため。§6.13。保管のしかたは運用ガイドの 13.4）。
+- 同じ鍵のファイルを acct も読み、Accounting の User-Name の仮名を IMSI に戻す（D-10）。
+- 鍵のファイルの鍵からは、高速再認証の文脈の鍵を包む鍵も導く（§6.13）。仮名の鍵そのものでは包まない。
+
+**期限**
+
+- `RADIUS_PSEUDONYM_MAX_AGE`（今の既定は 720 時間。実機での確かめの後に改めて決める）。発行の時刻は仮名の中に入っているので、期限は鍵の入れ替えの周期と切り離して決められる。
+- 期限は「時」の単位で切り捨てた発行の時刻から数えるので、最大で 1 時間ほど短くなる。
+- 期限を過ぎた仮名は `expired` で読めず、永続 ID を求める。端末が永続 ID で答えれば、その Challenge で新しい仮名を渡す。
+
+**ログ**
+
+| `event_id` | レベル | 内容 |
+|-----------|--------|------|
+| `PSEUDONYM_KEYS_LOADED`・`PSEUDONYM_KEYS_RELOADED` | INFO | 鍵のファイルを読んだ・読み直した（`count`、`issuing_indicator`） |
+| `PSEUDONYM_KEYS_NONE` | INFO | 鍵のファイルがない（鍵が要らない設定。仮名を読まない。`keeps_previous`） |
+| `PSEUDONYM_KEYS_LOAD_ERR` | ERROR | 鍵のファイルを読めない。鍵が要る設定なのにファイルがない（起動のときは終了、読み直しは前の鍵のまま。`required`） |
+
+認証の中のログ（`PSEUDONYM_ISSUED`・`PSEUDONYM_ACCEPTED`・`PSEUDONYM_UNREADABLE`・`PSEUDONYM_ISSUE_ERR`）は §6.10。
+
+### 6.13 高速再認証（`internal/reauth`、`internal/auth/engine/reauth.go`）
+
+ベクターを取らずに、前のフル認証の鍵で認証し直す（RFC 4187 §5。EAP-AKA' の鍵の導出は RFC 5448 §3.3。設計概要 §8.6）。取得先を呼ばないので、取得先の SQN は進まず、取得先が止まっていても通る。
+
+**再認証 ID**
+
+| 項目 | 内容 |
+|------|------|
+| 形 | 23 文字（`@` より前）: 先頭の 1 文字（EAP-AKA は `4`、EAP-AKA' は `8`）＋ 乱数 16 バイトの base64url 22 文字。仮名と違い、中身に意味はない（文脈を引くためのキー） |
+| realm | 端末が名乗った ID の realm を付けて渡す（端末は受けた値をそのまま使う） |
+| 渡す時 | `RADIUS_IDENTITY_ISSUE` が `reauth` か `both` のとき。フル認証の Challenge（§6.7）と、高速再認証の要求（下の流れの 4）の AT_ENCR_DATA に AT_NEXT_REAUTH_ID として載せる |
+| 使える回数 | 1 回（文脈は取り出すと消える）。成功のたびに、次の再認証 ID を渡す |
+| 作らない場合 | 文脈の保存先がない、鍵の組がない（文脈の鍵を包めない）、乱数を読めない。フル認証の Challenge でも高速再認証の要求でも、`REAUTH_ISSUE_ERR`（WARN）を出し、次の再認証 ID を渡さずに続ける（その認証は通し、その次はフル認証になる）。回数の上限に達する回は、作ろうとしないのでログも出ない |
+
+**文脈**（Valkey。キーと項目の正は D-02）
+
+| キー | 内容 |
+|------|------|
+| `reauth:{再認証 ID}`（Hash） | 文脈。IMSI、方式、包んだ鍵、次に使うカウンター、済んだ回数、フル認証のときのテナントと採ったルールの番号、フル認証の時刻 |
+| `reauth:imsi:{imsi}`（String） | その IMSI の今の再認証 ID（文脈は IMSI ごとに 1 つ。新しい文脈を置くと、前の文脈を消す） |
+| `reauth:index`（Sorted Set） | 文脈のある IMSI（スコアは期限。管理API の `/status` の数に使う） |
+
+- 置く（`Store.Put`）・取り出して消す（`Store.Take`）・IMSI で消す（`Store.DeleteByIMSI`）は、それぞれ 1 つの Lua で行う。
+- 期限は「フル認証の時刻 ＋ `RADIUS_REAUTH_MAX_AGE` − 今」で、高速再認証を重ねても延びない。残りが 1 秒に満たなければ置かず、`REAUTH_ISSUED` も出さない（Accept は返す。端末が渡された再認証 ID を次に名乗ると `no_context` でフル認証になる）。
+- 文脈も鍵も、プロセスのメモリーだけには持たない。エッジの IP や台数は、文脈のキーにも条件にも使わないので、フル認証と高速再認証が別のエッジを通っても通る（テナントが同じなら）。
+
+**文脈の鍵**
+
+| 方式 | 持つ鍵 |
+|------|--------|
+| EAP-AKA | MK（20 バイト。再認証の MSK の導出に使う）、K_encr（16 バイト）、K_aut（16 バイト） |
+| EAP-AKA' | K_re（32 バイト。同上）、K_encr（16 バイト）、K_aut（32 バイト） |
+
+- 3 つの鍵をつないで、AES-256-GCM で包んで持つ（`Keyring.SealSecret`）。包む鍵は、鍵のファイルの発行に使う鍵から HKDF-SHA256 で導く（用途の印つき。仮名の鍵そのものは使わない）。付け足しのデータ（AAD）は再認証 ID と IMSI で、別の再認証 ID や IMSI の文脈に写しても開けない。包んだものの先頭に鍵の印を入れ、開けるときはその世代の鍵を使う。
+- Ki・OPc ではないが、再認証の MSK を導出できる鍵なので、Valkey のバックアップだけでは取り出せないようにした。「aka-radius は加入者の長期の鍵（Ki・OPc）を持たない」という決まり（設計概要 §1）は変わらない。持つのは、1 回のフル認証から導いた鍵で、期限つきである。
+- 鍵のファイルから、包んだときの世代の鍵を消すと、その文脈は開けなくなり、フル認証になる（`REAUTH_FALLBACK` の `unreadable`）。
+
+**流れ**
+
+```
+端末 ── EAP-Response/Identity（再認証 ID）─────────────────────────────────> auth
+          文脈を取り出す（ここで消える）→ 条件を確かめる → 判定（§8）→ テナントとルールを比べる
+端末 <─ EAP-Request/AKA-Reauthentication ──────────────────────────────────── auth
+          AT_IV、AT_ENCR_DATA{AT_COUNTER、AT_NONCE_S、AT_NEXT_REAUTH_ID}、AT_MAC
+端末 ── EAP-Response/AKA-Reauthentication ─────────────────────────────────> auth
+          AT_IV、AT_ENCR_DATA{AT_COUNTER}、AT_MAC（NONCE_S を足して計算）
+          応答を確かめる → 新しい MSK を導出 → 受理（状態の再確認、セッション、集計、次の文脈）
+端末 <─ EAP-Success（Access-Accept。新しい MSK と Class）───────────────────── auth
+```
+
+1. 最初の要求の ID が再認証 ID なら、`engine.startReauth` が文脈を取り出す（`REAUTH_SENT` に進むか、下の「フル認証へ落とす条件」で AT_FULLAUTH_ID_REQ を送るかを決める）。取り出した時点で文脈は消えるので、この後に失敗・拒否・フル認証への切り替えのどれになっても、同じ再認証 ID は 2 度と使えない。
+2. フル認証と同じ判定（§8.2: 加入者の有無・状態・刻印・ルール）をする。通らなければ拒否する（フル認証には落とさない）。
+3. 刻印のテナントか、採るルールの番号がフル認証のときと違えば、フル認証にする。
+4. AKA-Reauthentication を送る。AT_ENCR_DATA（文脈の K_encr で暗号化）に、AT_COUNTER（文脈のカウンター）、AT_NONCE_S（16 バイトの乱数）、AT_NEXT_REAUTH_ID（次の再認証 ID。回数の上限に達する回には入れない）を入れる。AT_IV と AT_NONCE_S は毎回新しい乱数。AT_MAC は文脈の K_aut で計算する（要求には追加のデータを足さない）。`eap:` を作り（`stage` は `REAUTH_SENT`。§6.6）、`REAUTH_STARTED` を出す。
+5. 応答を確かめる（下の「応答の検証」）。
+6. 新しい MSK を導出し（下の「鍵の導出」）、受理する（下の「受理の共通化」）。
+
+**フル認証へ落とす条件**（`REAUTH_FALLBACK` を INFO で出し、AT_FULLAUTH_ID_REQ で仮名か永続 ID を求める。§6.4）
+
+| `reason` | 条件 | 文脈 |
+|----------|------|------|
+| `disabled` | 再認証 ID を渡さない設定（`RADIUS_IDENTITY_ISSUE` が `none`・`pseudonym`）。発行済みの再認証 ID もここに落ちる | 取り出さない（残る。期限で消える） |
+| `no_context` | 文脈がない（使い切った、期限が切れた、消した、発行していない、でたらめな ID） | — |
+| `unreadable` | 文脈はあったが読めない（包んだ鍵を開けない、項目の形が違う、鍵の組がない） | 消えている |
+| `store_error` | 文脈を Valkey から読めない（`REAUTH_STORE_ERR` も出す） | — |
+| `method` | 文脈の方式と、再認証 ID の先頭の文字の方式が違う（念のための検査。文脈のキーは先頭の文字を含むので、先頭の文字だけを変えた ID は、ふつう `no_context` になる） | 消えている |
+| `max_count` | 済んだ回数が `RADIUS_REAUTH_MAX_COUNT` 以上（設定を下げたときに起きる） | 消えている |
+| `expired` | フル認証から `RADIUS_REAUTH_MAX_AGE` を過ぎた（設定を短くしたときに起きる。ふつうは文脈が期限で消えて `no_context` になる） | 消えている |
+| `tenant_changed` | 刻印のテナントが、フル認証のときと違う（別のテナントのエッジを通った） | 消えている |
+| `rule_changed` | 採るルールの番号が、フル認証のときと違う（NAS-Identifier か SSID が違い、当たるルールが別になった） | 消えている |
+| `random`・`build` | 乱数を読めない、要求を組み立てられない | 消えている |
+| `counter_too_small` | 端末が AT_COUNTER_TOO_SMALL で答えた（下の「応答の検証」）。この場合だけ、ID を求めずに同じ会話でフル認証の Challenge を送る | 消えている |
+
+- フル認証へ落とすのは「高速再認証の材料がそろわない・前提が変わった」場合で、端末の落ち度ではないので拒否しない。「加入者として通してよいか」（判定）に当たった場合は、フル認証と同じく拒否する。
+- フル認証のときと条件（刻印のテナント、当たるルール）が変わったら、高速再認証で済ませずに、フル認証で判定し直す（設計概要 §17.1 の PR7）。高速再認証の Access-Accept の VLAN と Session-Timeout には、今のルールの値を使う（ルールを変えると文脈が消えるので、番号が同じで中身だけが違うことは、ふつう起きない）。
+- ID を求めた後（AKA-Identity の応答）の再認証 ID では、高速再認証を始めない（§6.4）。
+
+**応答の検証**（`engine.handleReauthResponse`。`stage` が `REAUTH_SENT` のときだけ受ける）
+
+| 順 | 確かめること | 外れたとき |
+|----|-------------|-----------|
+| 1 | AT_MAC。パケットの後ろに、要求で送った NONCE_S（16 バイト）を足して、K_aut で計算する（RFC 4187 §10.15。ほかの EAP-AKA のメッセージは追加のデータを足さない） | 拒否（`REAUTH_FAILED` の `mac`） |
+| 2 | AT_IV と AT_ENCR_DATA がある | 拒否（`no_encr_data`） |
+| 3 | AT_ENCR_DATA を K_encr で復号できる | 拒否（`decrypt`） |
+| 4 | 中の AT_COUNTER が、要求で送ったカウンターと同じ（AT_COUNTER がない場合も外れ） | 拒否（`counter`） |
+| 5 | 中に AT_COUNTER_TOO_SMALL がない | フル認証へ（`REAUTH_FALLBACK` の `counter_too_small`） |
+
+- AT_MAC を復号より先に確かめる（違う鍵での復号は、たまたま解析できてしまうことがあるため）。
+- 拒否は EAP-Failure の Access-Reject で、`eap:` を消す。文脈は流れの 1 で取り出したときに消えているので、次の認証はフル認証になる（再認証 ID を名乗れば `no_context`）。
+- `eap:` の鍵や NONCE_S を復元できないとき（`context`）、MSK を導出できないとき（`derive`）も `REAUTH_FAILED` で拒否する。
+- AT_COUNTER_TOO_SMALL は、端末が「このカウンターは前に使った値以下だ」と知らせるものである（RFC 4187 §5.5）。AT_MAC とカウンターの一致を確かめた上で、同じ会話のまま取得先からベクターを取り、フル認証の Challenge を送る（判定は流れの 2 で済んでいるので、やり直さない）。このフル認証の鍵の導出に使う Identity は、この会話で端末が名乗った再認証 ID のままである。以後は §6.7〜§6.9 と同じで、受理は `AUTH_SUCCESS`（`auth_ok`）になる。
+
+**カウンター**
+
+- フル認証の後の最初の高速再認証は 1。高速再認証が成功するたびに 1 足して、次の文脈に置く（RFC 4187 §5.1）。
+- カウンターは 16 ビットなので、`RADIUS_REAUTH_MAX_COUNT` は 65535 までに限っている。
+- 文脈は 1 回で使い切りで、成功のたびに新しい再認証 ID とカウンターで置き直すので、同じカウンターを 2 度送ることはない。
+
+**鍵の導出**（go-eapaka。応答を確かめた後に行う）
+
+| 方式 | 導出 |
+|------|------|
+| EAP-AKA | XKEY' = SHA1(Identity ‖ counter ‖ NONCE_S ‖ MK) から FIPS 186-2 の PRF で MSK・EMSK（RFC 4187 §7） |
+| EAP-AKA' | MK = PRF'(K_re, "EAP-AKA' re-auth" ‖ Identity ‖ counter ‖ NONCE_S) の前半が MSK、後半が EMSK（RFC 5448 §3.3） |
+
+- Identity は、端末が名乗った再認証 ID（realm つき。`eap:` の `identity`）。counter と NONCE_S は、要求で送った値。
+- K_encr と K_aut は、高速再認証では導出し直さない（フル認証のときの値を、次の文脈に引き継ぐ）。MK（EAP-AKA）・K_re（EAP-AKA'）も同じ。
+- MSK は高速再認証のたびに変わる。Access-Accept には新しい MSK から作った MS-MPPE-Recv-Key・Send-Key を載せる（§8.7）。
+
+**受理の共通化**（`engine.accept`）
+
+AKA-Challenge の応答を確かめた後（フル認証）と、AKA-Reauthentication の応答を確かめた後（高速再認証）の処理を、1 つの関数にまとめた。違いは、利用の集計の項目とログの `event_id` だけである。
+
+| 順 | 処理 | フル認証 | 高速再認証 |
+|----|------|---------|-----------|
+| 1 | 加入者の状態をもう一度読み、`active` でなければ拒否（§8.6） | 同じ | 同じ |
+| 2 | 新しいセッションを作る（セッションの UUID を採番。§9.3） | 同じ | 同じ（前のセッションは引き継がない） |
+| 3 | 利用の集計に 1 足す（§9.4） | `auth_ok` | `reauth_ok` |
+| 4 | この会話で再認証 ID を渡していれば、その ID で文脈を置く（`REAUTH_ISSUED`） | カウンター 1、回数 0、フル認証の時刻は今 | カウンターと回数を 1 ずつ足し、フル認証の時刻は引き継ぐ |
+| 5 | `eap:` を消し、EAP-Success の Access-Accept を返す（§8.7） | `AUTH_SUCCESS` | `REAUTH_SUCCESS` |
+
+- 文脈を置けなくても Accept は返す（`REAUTH_STORE_ERR`。端末が渡された再認証 ID を次に名乗ると `no_context` でフル認証になる）。
+- 高速再認証でも新しいセッションと Class を作るので、Accounting は新しいセッションとして届く（D-10）。
+
+**上限と期限**
+
+| 設定 | 今の既定 | 意味 |
+|------|---------|------|
+| `RADIUS_REAUTH_MAX_COUNT` | 32 | 1 回のフル認証の後に続けて行える高速再認証の回数。上限に達する回の要求には次の再認証 ID を入れないので、その次はフル認証になる |
+| `RADIUS_REAUTH_MAX_AGE` | 24 時間 | フル認証から高速再認証を受ける期限。文脈の期限にもなる |
+
+- どちらも今の既定で、実機での確かめの後に改めて決める。
+- 上限と期限で、1 回のフル認証から導いた鍵を使い続ける長さ（＝取得先に確かめずに通す長さ）が決まる。
+
+**文脈を消すきっかけ**
+
+| きっかけ | 消す所 |
+|---------|--------|
+| 高速再認証の始まりに取り出す（1 回で使い切り） | `reauth.Store.Take`（auth） |
+| 同じ IMSI の新しい文脈を置く（前の文脈を消す） | `reauth.Store.Put`（auth） |
+| 期限（フル認証から `RADIUS_REAUTH_MAX_AGE`） | Valkey の TTL |
+| 加入者の状態の変更（`active` ⇄ `inactive`、`terminated` へ、`terminated` からの戻し） | 加入者を書き換えるのと同じ Lua（`internal/subscriber`。書くのは admin） |
+| 加入者のルール・取得先の変更（`PATCH`）、加入者の削除 | 同上 |
+| 管理API の `DELETE /subscribers/{imsi}/reauth`、ノードの上のコマンド `aka-radius reauth clear -imsi <IMSI>` | `reauth.Store.DeleteByIMSI`（admin。D-13。コマンドは admin のコンテナで動かす。運用ガイドの 13.5） |
+
+- 加入者の書き換えと文脈の削除を同じ Lua にしたのは、止めた加入者が、手元の鍵だけで（取得先に確かめずに）再認証を通る隙間を作らないためである。流れの 2 の判定（状態を毎回読む）とあわせた二重の守りにしている。
+- 逆向きの切断（CoA / Disconnect）はないので、止めた加入者のつながっている端末が切れるのは、次の再認証か Session-Timeout のときである。
+- auth の再起動、鍵のファイルの読み直しでは文脈は消えない（Valkey にあるため）。Valkey を戻すと、戻した時点の文脈に戻る（端末の持つ再認証 ID の文脈がなければ `no_context` でフル認証になる）。
 
 ---
 
@@ -746,6 +1150,7 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 ### 8.1 判定の位置
 
 - 加入者の有無・状態・テナントの刻印・認可ポリシーのルールを、**ベクターを取る前**（IMSI が分かった最初の要求）に確かめる（設計概要の決定事項 4）。どれかに当たれば、取得先を呼ばずに EAP-Failure の Access-Reject を返す。
+- IMSI が分かるのは、永続 ID を受けたとき、仮名を鍵で戻したとき（§6.12）、高速再認証の文脈を取り出したとき（§6.13）の 3 つで、どの場合も同じ判定（`engine.authorize`）を通す。高速再認証はベクターを取らないが、判定は省かない（AKA-Reauthentication を送る前に行う）。
 - 拒否する IMSI で取得先を呼ばないので、取得先の SQN を進めない。未登録の IMSI を総当たりされても取得先に負荷がかからない。本PoC は Challenge の検証の後に評価していたので、停止中・未登録でもベクターを取っていた。
 - Access-Accept の前に、状態だけもう一度確かめる（§8.6）。
 
@@ -761,7 +1166,8 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | 4 | テナント・NAS-Identifier・SSID がすべて一致するルールがある（§8.5） | `AUTH_POLICY_DENIED`（WARN。`tenant_id`、`nas_identifier`、`ssid`） |
 
 - 通ったら、取得先の ID・テナント・ルールの番号・VLAN・Session-Timeout を `eap:` に書き（§6.6）、ベクターを取る（§7）。
-- フル認証へ誘導した会話（§6.4）では、AT_IDENTITY で永続 ID を受けた時点で判定する。
+- ID を求めた会話（§6.4）では、AT_IDENTITY で永続 ID か読める仮名を受けた時点で判定する。
+- 高速再認証では、通った後にさらに、テナントとルールの番号をフル認証のとき（文脈の値）と比べる。違えば拒否ではなくフル認証にする（§6.13）。同じなら、ベクターを取らずに AKA-Reauthentication を送る。
 
 ### 8.3 加入者のデータ
 
@@ -805,20 +1211,24 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 
 ### 8.6 Accept の前の再確認
 
-- Challenge の応答の AT_MAC・AT_RES が正しかったら、Access-Accept の前に `sub:{imsi}` をもう一度読み、`active` でなければ拒否する（§8.2 の 1〜2 と同じログ）。判定から応答までの数秒の間に止めた場合のため（設計概要 §8.1 の 6）。
+- Challenge の応答の AT_MAC・AT_RES（高速再認証では AKA-Reauthentication の応答の AT_MAC とカウンター）が正しかったら、Access-Accept の前に `sub:{imsi}` をもう一度読み、`active` でなければ拒否する（§8.2 の 1〜2 と同じログ）。判定から応答までの数秒の間に止めた場合のため（設計概要 §8.1 の 6）。フル認証と高速再認証で同じ処理である（§6.13 の「受理の共通化」）。
 - 刻印とルールはもう一度は評価しない（判定のときの値を `eap:` から使う）。
 
 ### 8.7 Access-Accept の属性
 
 | 属性 | 値 |
 |------|----|
-| EAP-Message | EAP-Success |
+| EAP-Message | EAP-Success（Identifier は直前の EAP-Response と同じ。§5.6） |
 | MS-MPPE-Recv-Key | MSK の先頭 32 バイト（RFC 2548 の形で暗号化。Request Authenticator を使う） |
 | MS-MPPE-Send-Key | MSK の次の 32 バイト |
 | Class | セッションの UUID（acct が Accounting でセッションを引く） |
 | Tunnel-Type・Tunnel-Medium-Type・Tunnel-Private-Group-Id | 13（VLAN）・6（IEEE 802）・ルールの `vlanId`（タグ 0）。ルールに VLAN があるときだけ |
 | Session-Timeout | ルールの `sessionTimeout`。あるときだけ |
 | Proxy-State、Message-Authenticator | §5.5・§5.3 |
+
+- 高速再認証の Access-Accept も同じ属性である。MSK は高速再認証で導出した新しい値（§6.13）、Class は新しく作ったセッションの UUID、VLAN と Session-Timeout は高速再認証の判定で採ったルール（フル認証のときと同じ番号）の今の値になる。
+- 次の仮名と再認証 ID は EAP の中（AT_ENCR_DATA）で渡す。RADIUS の属性には載せない（User-Name も返さない）。EAP-Key-Name は付けない（§1.4）。
+- Session-Timeout を、高速再認証の期限（`RADIUS_REAUTH_MAX_AGE`）や回数に合わせて自動で決めることはしない。端末が認証し直す間隔は、ルールの `sessionTimeout` と AP・端末の動きで決まる。
 
 ---
 
@@ -829,8 +1239,9 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | データ | auth がすること | 相手 |
 |--------|----------------|------|
 | EAP の会話（`eap:{traceId}`） | 作る・書き足す・消す（§6.6） | auth だけ |
-| セッション（`sess:{uuid}`）と索引 | Accept で作る（§9.3） | acct が更新・削除、admin が読む |
-| 利用の集計（`usage:`） | Accept で `auth_ok` を足す（§9.4） | acct が足す、admin が読む |
+| セッション（`sess:{uuid}`）と索引 | Accept で作る（§9.3。フル認証でも高速再認証でも） | acct が更新・削除、admin が読む |
+| 利用の集計（`usage:`） | Accept で `auth_ok`（フル認証）か `reauth_ok`（高速再認証）を足す（§9.4） | acct が足す、admin が読む |
+| 高速再認証の文脈（`reauth:`） | Accept で置く、再認証 ID を受けたら取り出して消す（§6.13） | admin が消す・数える。加入者の書き換えの Lua が消す |
 | 加入者（`sub:`）、RADIUS クライアント（`client:`）、取得先ごとの数（`cnt:src:{id}`） | 読むだけ | admin とコマンドが書く |
 | 遮断器の状態（`stat:sources`） | 書く（§7.7） | admin が読む |
 
@@ -847,7 +1258,11 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | `sess:{uuid}` | Hash | 24 時間 | 作る |
 | `idx:sess:imsi:{imsi}`・`idx:sess:tenant:{id}` | Sorted Set | なし（期限はスコア） | 足す |
 | `usage:{yyyymmdd}:{tenantId}:{imsi}`・`usage:idx:{yyyymmdd}` | Hash・Sorted Set | その日の始まりから 8 日 | 足す |
+| `reauth:{再認証 ID}`・`reauth:imsi:{imsi}` | Hash・String | フル認証からの残りの時間（`RADIUS_REAUTH_MAX_AGE` まで） | 置く、取り出して消す |
+| `reauth:index` | Sorted Set | なし（期限はスコア） | 足す、外す |
 | `stat:sources` | String（JSON） | なし | 書く |
+
+- 仮名は Valkey に置かない（対応表を持たない。§6.12）。仮名の鍵は鍵のファイルにあり、Valkey には入れない。
 
 ### 9.3 セッションの作成
 
@@ -856,10 +1271,19 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
   - `idx:sess:imsi:{imsi}` と `idx:sess:tenant:{tenantId}` に、スコアを期限の時刻（Unix 秒）にして足す。
 - Calling-Station-Id・Accounting の累計などは acct が Accounting で書き足す（D-10）。期限の延長、Stop での削除、期限切れの索引の掃除も acct が行う。
 - セッションを作れなければ、Accept を返さずに拒否する（`SESSION_CREATE_ERR`）。Class で引けないセッションを NAS に渡さないため。
+- 高速再認証の Accept でも、同じように新しいセッション（新しい UUID と Class）を作る。前のフル認証や高速再認証のセッションは引き継がず、消しもしない（acct が Stop で消すか、期限で消える）。`imsi` は文脈の IMSI、`tenant_id` は高速再認証の判定で読んだ刻印のテナントである。
+- セッションの `imsi` は、仮名や再認証 ID で認証した端末でも IMSI である。AP が Accounting の User-Name に仮名・再認証 ID を写してきても、acct は Class のセッションで IMSI を決められる（D-10）。
 
-### 9.4 利用の集計の `auth_ok`
+### 9.4 利用の集計の `auth_ok` と `reauth_ok`
 
-- Accept のときに、`usage:{日}:{テナント}:{IMSI}` の `auth_ok` を 1 足し、その日の索引 `usage:idx:{日}` に足す（課金レコード §5.2、段階 2-4 の J7）。日は受け取った時刻の日本時間の日付。キーはその日の始まりから 8 日で消える。
+- Accept のときに、`usage:{日}:{テナント}:{IMSI}` の項目を 1 足し、その日の索引 `usage:idx:{日}` に足す（課金レコード §5.2、段階 2-4 の J7）。日は受け取った時刻の日本時間の日付。キーはその日の始まりから 8 日で消える。
+
+| 受理の種類 | 足す項目 | 管理API の `/usage` |
+|-----------|---------|---------------------|
+| フル認証（AKA-Challenge の応答を確かめた。仮名で始まった認証と、AT_COUNTER_TOO_SMALL からフル認証に落ちた認証を含む） | `auth_ok` | `authOk` |
+| 高速再認証（AKA-Reauthentication の応答を確かめた） | `reauth_ok` | `reauthOk` |
+
+- `auth_ok` はフル認証の成功だけを数える（Access-Accept のたびではない）。課金レコードの「認証の成功」は `auth_ok` のままで、高速再認証は数えない（設計概要 §10.2）。高速再認証の回数は `reauth_ok` で別に見られる。
 - 書けなくても Accept は返す（`USAGE_WRITE_ERR`）。利用者の認証を、集計の都合で止めないため。
 
 ### 9.5 Valkey に届かないとき
@@ -870,7 +1294,9 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | 加入者・信頼の印を読む | 拒否（`AUTH_SUBSCRIBER_LOOKUP_ERR`・`AUTH_STAMP_LOOKUP_ERR`） |
 | `eap:` を読み書きする | 拒否（`EAP_CTX_*`） |
 | セッションを作る | 拒否（`SESSION_CREATE_ERR`） |
-| `auth_ok` を足す | Accept は返す（`USAGE_WRITE_ERR`） |
+| `auth_ok`・`reauth_ok` を足す | Accept は返す（`USAGE_WRITE_ERR`） |
+| 高速再認証の文脈を取り出す | 高速再認証をせず、フル認証にする（`REAUTH_STORE_ERR`、`REAUTH_FALLBACK` の `store_error`。ただし、その先の `eap:` の読み書きも失敗すれば拒否になる） |
+| 高速再認証の文脈を置く | Accept は返す（`REAUTH_STORE_ERR`。次はフル認証になる） |
 | 遮断器の状態を報告する | 続ける（`SOURCES_STATUS_WRITE_ERR`） |
 | healthcheck | 503（compose が unhealthy にする） |
 
@@ -881,7 +1307,8 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | `event_id` | レベル | 内容 |
 |-----------|--------|------|
 | `SESSION_CREATE_ERR` | ERROR | セッションを作れない |
-| `USAGE_WRITE_ERR` | ERROR | `auth_ok` を足せない |
+| `USAGE_WRITE_ERR` | ERROR | `auth_ok`・`reauth_ok` を足せない |
+| `REAUTH_STORE_ERR` | ERROR / WARN | 高速再認証の文脈を読めない・置けない（§6.10） |
 | `VALKEY_CONN_ERR` | ERROR | 起動のときに Valkey につながらない |
 | `HEALTH_VALKEY_ERR`・`HEALTH_SERVE_ERR` | WARN・ERROR | healthcheck の口 |
 | `SYS_LISTEN_ERR` | ERROR | 待ち受けを始められない |
@@ -919,3 +1346,4 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | r24 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 6（文書の整理）の反映: §1.3 の関連ドキュメントの表から、他の文書の版数を外した（11 か所。今の版はドキュメント一覧で分かるため、参照に版を書かない）。あわせて表の誤りを訂正（Acct Server詳細設計書の ID を D-05 → D-10 に、D-07 の名前を Admin TUI詳細設計書【後半】に、「E-03 テストガイドライン」を T-01 テスト戦略書に） |
 | r25 | 2026-10-23 | PoC セット（eapaka-pocset）の pocset-v1.0.1（Go 1.27.3 への更新。crypto/x509 の CVE-2026-111943（GO-2026-6809）の修正）の反映: Dockerfile 方針のビルドのイメージを実ファイルに同期（§2.6.1 の Dockerfile の例と §2.6.2 のベースイメージ選定の表を `golang:1.27.2-bookworm` → `golang:1.27.3-bookworm`（Go 1.27.3）に） |
 | r26 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: aka-radius のサブコマンド auth の設計に書き直した（コードを正にし、コードの写しを削った。4817 行 → 約 900 行）。§2 を 1 つのモジュールのパッケージ（`internal/auth/...` と共有の `internal/radiussrv`・`subscriber`・`sessions`・`usage` など）に、§3 を環境変数 `RADIUS_`・起動の順・`SIGHUP`・ループバックの healthcheck に、§4 を共通の受け口（goroutine への受け渡し、重複応答のキャッシュ・要求の期限・同時処理の上限（Guard）、パニックの回復、停止の順）に改めた。§6 に、本PoC の D-03 の状態機械（状態・遷移・振り分け）をコードに合わせて取り込み（§6.5）、IMSI を EAP の Identity から取ること、再同期を 1 回までにしたこと、EAP-AKA' の CK'・IK' を取得先から受けることを書いた。§7 を vector-gateway 連携から取得先のクライアントに作り直した（本PoC の D-12 の登録簿・mTLS・起動の検証・HTTP の状態の扱いを取り込み、契約 §6・§9.3・R1〜R7 との対応、取得先ごとの遮断器と `stat:sources` の報告、`VECTOR_*`、トレースID、`sources check`）。§8 をベクターを取る前の判定（有無 → 状態 → 刻印 → ルール、Accept の前に状態をもう一度）に作り直した。§9 にセッションと索引の作成、利用の集計の `auth_ok` を書いた。§10（Go 実装定義）と、各節のコードの写し（main.go、構造体、Dockerfile など）を削った |
+| r27 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §1.2・§1.5・§1.6・§1.7 に仮名と高速再認証を足し、§1.4 の対象外から「仮名による認証」「高速再認証」を外して、入れないもの（公開鍵で暗号化された永続 ID は見分けて拒否、AT_RESULT_IND、EAP-Key-Name、EAP-Nak、方式をまたぐ高速再認証、テナント・加入者ごとの切り替え）を書いた。§2 に `internal/pseudonym`・`internal/reauth` と依存の向き、go-eapaka v0.3.0 を足した。§3.1 に `RADIUS_IDENTITY_ISSUE`・`RADIUS_PSEUDONYM_KEYS_FILE`・`RADIUS_PSEUDONYM_MAX_AGE`・`RADIUS_REAUTH_MAX_COUNT`・`RADIUS_REAUTH_MAX_AGE` と、設定と鍵のファイルの組み合わせの表を、§3.2 の起動の順に鍵のファイルの読み込みを、§3.4 に `SIGHUP` での鍵のファイルの読み直しを、§3.7 に仮名・再認証 ID のマスクを足した。§5.6 の EAP の Identifier を直した（EAP-Request は直前の EAP-Response に 1 を足した値、EAP-Success・EAP-Failure は直前の EAP-Response と同じ値。RFC 3748 §4.2。r26 までは、どれも 1 を足した値と書いていた）。§6.3 の Identity の表を今の扱い（読める仮名はフル認証、再認証 ID は高速再認証、先頭が NUL は拒否）に直し、§6.4「フル認証への誘導」を「ID の要求（AKA-Identity）」に書き直した（AT_FULLAUTH_ID_REQ と AT_PERMANENT_ID_REQ、求める順、拒否の条件）。§6.5 の状態機械に `REAUTH_SENT` と ID の要求の 2 回目を足し、`NEW` を `stage` に書かないことに直した。§6.6 の `eap:` の項目を今の項目に、§6.7・§6.8 に Challenge の AT_IV・AT_ENCR_DATA（次の仮名と再認証 ID）と K_encr を、§6.9 に再同期の後の Challenge での作り直しを、§6.10 に `PSEUDONYM_*`・`REAUTH_*`・`EAP_FULLAUTH_ID_REQUESTED`・`EAP_PERMANENT_ID_REQUESTED`・`EAP_IDENTITY_ENCRYPTED` を、§6.11 に RFC の節を足した。§6.12「仮名」（形、発行、読み取り、鍵のファイルと世代、期限）と §6.13「高速再認証」（再認証 ID、文脈と鍵の包み方、流れ、フル認証へ落とす条件と `reason`、応答の検証、カウンター、鍵の導出、受理の共通化、上限と期限、文脈を消すきっかけ）を新しく作った。§8（判定は仮名・高速再認証でも同じ、Access-Accept の属性）と §9（高速再認証でも新しいセッション、`auth_ok` はフル認証だけで高速再認証は `reauth_ok`、`reauth:` のキー）を直した |
