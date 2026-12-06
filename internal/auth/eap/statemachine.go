@@ -11,6 +11,7 @@ const (
 	StateWaitingVector    EAPState = "WAITING_VECTOR"    // Vector Gateway応答待ち
 	StateChallengeSent    EAPState = "CHALLENGE_SENT"    // Challenge送信済み
 	StateResyncSent       EAPState = "RESYNC_SENT"       // 再同期処理中
+	StateReauthSent       EAPState = "REAUTH_SENT"       // 高速再認証の要求を送信済み
 	StateSuccess          EAPState = "SUCCESS"           // 認証成功（終了状態）
 	StateFailure          EAPState = "FAILURE"           // 認証失敗（終了状態）
 )

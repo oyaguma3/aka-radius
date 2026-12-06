@@ -48,6 +48,10 @@ type Config struct {
 	PseudonymKeysFile string
 	// PseudonymMaxAge は仮名の期限（RADIUS_PSEUDONYM_MAX_AGE、既定 720h。0 は期限なし）
 	PseudonymMaxAge time.Duration
+	// ReauthMaxCount は、1 回のフル認証の後に続けて行える高速再認証の回数（RADIUS_REAUTH_MAX_COUNT、既定 32）
+	ReauthMaxCount int
+	// ReauthMaxAge は、フル認証から高速再認証を受ける期限（RADIUS_REAUTH_MAX_AGE、既定 24h）
+	ReauthMaxAge time.Duration
 }
 
 // IdentityIssue は、端末に渡す次の ID の種類。
@@ -87,6 +91,17 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.Guard, err = radiussrv.LoadGuardConfig(); err != nil {
+		return nil, err
+	}
+	maxCount, err := envconf.PositiveInt("RADIUS_REAUTH_MAX_COUNT", 32)
+	if err != nil {
+		return nil, err
+	}
+	if maxCount > 65535 {
+		return nil, errors.New("RADIUS_REAUTH_MAX_COUNT: must be 65535 or less")
+	}
+	cfg.ReauthMaxCount = int(maxCount)
+	if cfg.ReauthMaxAge, err = envconf.Duration("RADIUS_REAUTH_MAX_AGE", 24*time.Hour, time.Minute, 720*time.Hour); err != nil {
 		return nil, err
 	}
 	if err := cfg.validate(); err != nil {

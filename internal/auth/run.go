@@ -22,6 +22,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/logging"
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
+	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	"github.com/oyaguma3/aka-radius/internal/usage"
@@ -58,6 +59,8 @@ func Main(build string) {
 		"identity_issue", string(cfg.IdentityIssue),
 		"pseudonym_keys_file", cfg.PseudonymKeysFile,
 		"pseudonym_max_age", cfg.PseudonymMaxAge.String(),
+		"reauth_max_count", cfg.ReauthMaxCount,
+		"reauth_max_age", cfg.ReauthMaxAge.String(),
 	)
 	radiussrv.WarnFallbackSecret(cfg.FallbackSecret)
 
@@ -174,13 +177,19 @@ func newServer(cfg *config.Config, valkeyClient *store.ValkeyClient, registry *s
 		cfg,
 	)
 	eapEngine.SetPseudonymKeys(pseudonymKeys)
+	eapEngine.SetReauthStore(reauth.NewStore(valkeyClient.Client(), pseudonymKeys))
 	secretSource := radiussrv.NewSecretSource(radiussrv.NewClientStore(valkeyClient.Client()), cfg.FallbackSecret)
 	handler := radiussrv.NewGuard("AUTH", cfg.Guard, server.NewHandler(eapEngine, cfg.StampVendorID, cfg.StampVendorType))
 	return radiussrv.NewServer(cfg.ListenAddr, handler, secretSource)
 }
 
+// needsKeys は、鍵のファイルが要る設定かどうか。仮名は鍵で作り、再認証 ID の文脈の鍵は鍵のファイルの鍵で包む。
+func needsKeys(cfg *config.Config) bool {
+	return cfg.IdentityIssue.Pseudonym() || cfg.IdentityIssue.Reauth()
+}
+
 // loadPseudonymKeys は仮名の鍵のファイルを読み、keys に入れる（起動のときと SIGHUP のとき）。
-// 読めなければ前の鍵のまま続ける（起動のときは鍵なし）。false を返すのは、仮名を渡す設定なのに使える鍵がないときと、
+// 読めなければ前の鍵のまま続ける（起動のときは鍵なし）。false を返すのは、次の ID を渡す設定なのに使える鍵がないときと、
 // ファイルはあるのに読めないとき（起動のときは、呼び出し側が起動をやめる）。鍵の値はログに出さない。
 func loadPseudonymKeys(cfg *config.Config, keys *pseudonym.Holder, eventID string) bool {
 	ring, err := pseudonym.LoadFile(cfg.PseudonymKeysFile)
@@ -194,8 +203,8 @@ func loadPseudonymKeys(cfg *config.Config, keys *pseudonym.Holder, eventID strin
 			"issuing_indicator", ring.Issuing(),
 		)
 		return true
-	case errors.Is(err, fs.ErrNotExist) && !cfg.IdentityIssue.Pseudonym():
-		// 仮名を渡さない設定で鍵のファイルがない: 仮名を読まずに動く（仮名を受けたら永続 ID を求める）
+	case errors.Is(err, fs.ErrNotExist) && !needsKeys(cfg):
+		// 次の ID を渡さない設定で鍵のファイルがない: 仮名を読まずに動く（仮名を受けたら永続 ID を求める）
 		slog.Info("仮名の鍵のファイルがない（仮名を読まない）",
 			"event_id", "PSEUDONYM_KEYS_NONE",
 			"pseudonym_keys_file", cfg.PseudonymKeysFile,

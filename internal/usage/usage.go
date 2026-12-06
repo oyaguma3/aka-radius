@@ -22,7 +22,9 @@ const (
 
 // 集計の項目（Hash のフィールド）。
 const (
-	FieldAuthOK    = "auth_ok"
+	FieldAuthOK = "auth_ok"
+	// FieldReauthOK は高速再認証の成功の回数（課金レコードの「認証の成功」には数えない）
+	FieldReauthOK  = "reauth_ok"
 	FieldSessions  = "sessions"
 	FieldSeconds   = "seconds"
 	FieldInOctets  = "in_octets"
@@ -107,18 +109,27 @@ func NewStore(rdb redis.Cmdable) *Store { return &Store{rdb: rdb} }
 
 // AddAuthOK は認証の成功を 1 足す（auth の Access-Accept。日は受け取った時刻の日本時間。段階 2-4 の J7）。
 func (s *Store) AddAuthOK(ctx context.Context, now time.Time, tenantID int64, imsi string) error {
+	return s.addCount(ctx, now, tenantID, imsi, FieldAuthOK)
+}
+
+// AddReauthOK は高速再認証の成功を 1 足す（フル認証の成功とは別の項目）。
+func (s *Store) AddReauthOK(ctx context.Context, now time.Time, tenantID int64, imsi string) error {
+	return s.addCount(ctx, now, tenantID, imsi, FieldReauthOK)
+}
+
+func (s *Store) addCount(ctx context.Context, now time.Time, tenantID int64, imsi, field string) error {
 	day := Day(now)
 	exp, _ := ExpireAt(day)
 	key, idx := Key(day, tenantID, imsi), IndexKey(day)
 	_, err := s.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-		p.HIncrBy(ctx, key, FieldAuthOK, 1)
+		p.HIncrBy(ctx, key, field, 1)
 		p.ExpireAt(ctx, key, exp)
 		p.ZAdd(ctx, idx, redis.Z{Score: 0, Member: Member(tenantID, imsi)})
 		p.ExpireAt(ctx, idx, exp)
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("add auth_ok: %w", err)
+		return fmt.Errorf("add %s: %w", field, err)
 	}
 	return nil
 }

@@ -31,6 +31,19 @@ type EAPContext struct {
 	// VlanID・SessionTimeout は採ったルールの値（Access-Accept に付ける。0 なら付けない）
 	VlanID         int `redis:"vlan_id"`
 	SessionTimeout int `redis:"session_timeout"`
+
+	// 高速再認証（MVP の設計概要 §8.6）。
+	// KEncr・ReauthKey はフル認証で導出した鍵（ReauthKey は EAP-AKA の MK、EAP-AKA' の K_re）。
+	// NextReauthID は端末に渡した次の再認証 ID の @ より前（成功したら、この ID で文脈を置く。渡していなければ空）
+	KEncr        string `redis:"k_encr"`
+	ReauthKey    string `redis:"reauth_key"`
+	NextReauthID string `redis:"next_reauth_id"`
+	// Counter・NonceS は、進行中の高速再認証で送った AT_COUNTER と AT_NONCE_S。
+	// ReauthCount はフル認証の後に済んだ再認証の回数、FullAuthAt はフル認証の時刻（Unix 秒）
+	Counter     int    `redis:"counter"`
+	NonceS      string `redis:"nonce_s"`
+	ReauthCount int    `redis:"reauth_count"`
+	FullAuthAt  int64  `redis:"full_auth_at"`
 }
 
 // contextStore はContextStoreの実装。

@@ -66,6 +66,8 @@ func (f *fakeCtxStore) Create(_ context.Context, id string, c *session.EAPContex
 		"imsi": c.IMSI, "stage": c.Stage, "eap_type": c.EAPType, "identity": c.Identity, "source_id": c.SourceID,
 		"tenant_id": c.TenantID, "rule_index": c.RuleIndex, "vlan_id": c.VlanID, "session_timeout": c.SessionTimeout,
 		"permanent_id_requested": c.PermanentIDRequested, "fullauth_id_requested": c.FullAuthIDRequested,
+		"k_aut": c.Kaut, "k_encr": c.KEncr, "reauth_key": c.ReauthKey, "next_reauth_id": c.NextReauthID,
+		"counter": c.Counter, "nonce_s": c.NonceS, "reauth_count": c.ReauthCount, "full_auth_at": c.FullAuthAt,
 	}
 	return nil
 }
@@ -94,6 +96,13 @@ func (f *fakeCtxStore) Get(_ context.Context, id string) (*session.EAPContext, e
 	c.MSK, _ = m["msk"].(string)
 	c.PermanentIDRequested, _ = m["permanent_id_requested"].(bool)
 	c.FullAuthIDRequested, _ = m["fullauth_id_requested"].(bool)
+	c.KEncr, _ = m["k_encr"].(string)
+	c.ReauthKey, _ = m["reauth_key"].(string)
+	c.NextReauthID, _ = m["next_reauth_id"].(string)
+	c.Counter, _ = m["counter"].(int)
+	c.NonceS, _ = m["nonce_s"].(string)
+	c.ReauthCount, _ = m["reauth_count"].(int)
+	c.FullAuthAt, _ = m["full_auth_at"].(int64)
 	return c, nil
 }
 
@@ -147,8 +156,17 @@ func (f *fakeSessStore) Create(_ context.Context, s sessions.Session, _ time.Tim
 
 // fakeUsage は利用の集計。
 type fakeUsage struct {
-	authOK map[string]int
-	err    error
+	authOK   map[string]int
+	reauthOK map[string]int
+	err      error
+}
+
+func (f *fakeUsage) AddReauthOK(_ context.Context, _ time.Time, tenantID int64, imsi string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.reauthOK[fmt.Sprintf("%d:%s", tenantID, imsi)]++
+	return nil
 }
 
 func (f *fakeUsage) AddAuthOK(_ context.Context, _ time.Time, tenantID int64, imsi string) error {
@@ -215,7 +233,7 @@ func newEnv(t *testing.T) *testEnv {
 	env := &testEnv{
 		ctx:   &fakeCtxStore{m: map[string]map[string]any{}},
 		sess:  &fakeSessStore{sessions: map[string]sessions.Session{}},
-		usage: &fakeUsage{authOK: map[string]int{}},
+		usage: &fakeUsage{authOK: map[string]int{}, reauthOK: map[string]int{}},
 		subs: &fakeSubs{m: map[string]subscriber.Subscriber{testIMSI: {
 			IMSI: testIMSI, State: subscriber.StateActive, SourceID: testSourceID,
 			Rules: []subscriber.Rule{

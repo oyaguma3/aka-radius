@@ -9,7 +9,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 )
 
-// 仮名の鍵の読み込み: 仮名を渡す設定で鍵がなければ失敗（起動しない）、渡さない設定なら鍵なしで動く。読み直しの失敗では前の鍵が残る。
+// 仮名の鍵の読み込み: 次の ID を渡す設定（仮名・再認証 ID）で鍵がなければ失敗（起動しない）、渡さない設定なら鍵なしで動く。読み直しの失敗では前の鍵が残る。
 func TestLoadPseudonymKeys(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "keys")
@@ -25,10 +25,7 @@ func TestLoadPseudonymKeys(t *testing.T) {
 	if !loadPseudonymKeys(cfg(config.IssueNone), keys, "PSEUDONYM_KEYS_LOADED") || keys.Current() != nil {
 		t.Fatal("issue none without the file: want ok without keys")
 	}
-	if !loadPseudonymKeys(cfg(config.IssueReauth), keys, "PSEUDONYM_KEYS_LOADED") {
-		t.Fatal("issue reauth without the file: want ok")
-	}
-	for _, issue := range []config.IdentityIssue{config.IssuePseudonym, config.IssueBoth} {
+	for _, issue := range []config.IdentityIssue{config.IssuePseudonym, config.IssueReauth, config.IssueBoth} {
 		if loadPseudonymKeys(cfg(issue), keys, "PSEUDONYM_KEYS_LOADED") {
 			t.Fatalf("issue %s without the file: want failure", issue)
 		}

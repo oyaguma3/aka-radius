@@ -63,7 +63,8 @@ var (
 // Keyring は仮名の鍵の組（世代つき）。読み直しのときは新しい Keyring に差し替える（中身は変えない）。
 type Keyring struct {
 	blocks  [maxIndicators]cipher.Block
-	issuing int // 発行に使う鍵の印。鍵がなければ -1
+	aeads   [maxIndicators]cipher.AEAD // 再認証の文脈の鍵を包む鍵（seal.go。仮名の鍵から導く）
+	issuing int                        // 発行に使う鍵の印。鍵がなければ -1
 	count   int
 	random  io.Reader
 }
@@ -105,6 +106,9 @@ func Parse(r io.Reader) (*Keyring, error) {
 			return nil, fmt.Errorf("pseudonym keys: line %d: the key indicator %d appears twice", n, i)
 		}
 		if k.blocks[i], err = aes.NewCipher(key); err != nil {
+			return nil, fmt.Errorf("pseudonym keys: line %d: %w", n, err)
+		}
+		if k.aeads[i], err = newSealer(key); err != nil {
 			return nil, fmt.Errorf("pseudonym keys: line %d: %w", n, err)
 		}
 		k.issuing = i

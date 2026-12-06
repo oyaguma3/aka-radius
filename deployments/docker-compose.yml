@@ -50,10 +50,13 @@ services:
       RADIUS_REQUEST_TIMEOUT: ${RADIUS_REQUEST_TIMEOUT:-4s}
       RADIUS_MAX_INFLIGHT: ${RADIUS_MAX_INFLIGHT:-256}
       # フル認証のときに端末に渡す次の ID（none・pseudonym・reauth・both）と、仮名の鍵のファイル・仮名の期限（MVP の設計概要 §8.5）。
-      # 鍵のファイルは SIGHUP で読み直す。仮名を渡す設定で鍵のファイルがなければ起動しない
+      # 鍵のファイルは SIGHUP で読み直す。次の ID を渡す設定（none 以外）で鍵のファイルがなければ起動しない
       RADIUS_IDENTITY_ISSUE: ${RADIUS_IDENTITY_ISSUE:-none}
       RADIUS_PSEUDONYM_KEYS_FILE: /etc/aka-radius/pseudonym/keys
       RADIUS_PSEUDONYM_MAX_AGE: ${RADIUS_PSEUDONYM_MAX_AGE:-720h}
+      # 高速再認証の回数の上限と、フル認証からの期限（MVP の設計概要 §8.6）
+      RADIUS_REAUTH_MAX_COUNT: ${RADIUS_REAUTH_MAX_COUNT:-32}
+      RADIUS_REAUTH_MAX_AGE: ${RADIUS_REAUTH_MAX_AGE:-24h}
     volumes:
       # 取得先の登録簿（sources.json）と、取得先ごとのクライアント証明書・鍵・サーバーの CA（中身は .gitignore 対象）
       - ./sources:/etc/aka-radius/sources:ro

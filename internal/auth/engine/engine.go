@@ -19,6 +19,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/logging"
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
+	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	eapaka "github.com/oyaguma3/go-eapaka"
@@ -41,8 +42,16 @@ type SessionCreator interface {
 }
 
 // UsageRecorder は利用の集計に認証の成功を足す（usage.Store。課金レコード §5.2）。
+// フル認証の成功は AddAuthOK、高速再認証の成功は AddReauthOK（課金レコードの「認証の成功」には数えない）。
 type UsageRecorder interface {
 	AddAuthOK(ctx context.Context, now time.Time, tenantID int64, imsi string) error
+	AddReauthOK(ctx context.Context, now time.Time, tenantID int64, imsi string) error
+}
+
+// ReauthStore は高速再認証の文脈を置き、取り出す（reauth.Store）。
+type ReauthStore interface {
+	Put(ctx context.Context, c reauth.Context, ttl time.Duration) error
+	Take(ctx context.Context, id string) (reauth.Context, error)
 }
 
 // EngineImpl はeap.EAPProcessorの実装
@@ -56,6 +65,8 @@ type EngineImpl struct {
 	cfg          *config.Config
 	// pseudonyms は仮名の鍵（SetPseudonymKeys で渡す。なければ仮名を読まず、発行もしない）
 	pseudonyms *pseudonym.Holder
+	// reauth は高速再認証の文脈の保存先（SetReauthStore で渡す。なければ再認証 ID を渡さず、受けてもフル認証にする）
+	reauth ReauthStore
 	// now は現在時刻を返す（試験用）。
 	now func() time.Time
 	// random は AT_IV の乱数の出どころ（試験用）
@@ -64,6 +75,9 @@ type EngineImpl struct {
 
 // SetPseudonymKeys は仮名の鍵の入れ物を渡す（SIGHUP の読み直しで中身が差し替わる）。
 func (e *EngineImpl) SetPseudonymKeys(h *pseudonym.Holder) { e.pseudonyms = h }
+
+// SetReauthStore は高速再認証の文脈の保存先を渡す。
+func (e *EngineImpl) SetReauthStore(s ReauthStore) { e.reauth = s }
 
 // NewEngine は新しいEAPエンジンを生成する
 func NewEngine(
@@ -186,7 +200,8 @@ func (e *EngineImpl) handleIdentity(ctx context.Context, req *eap.Request) *eap.
 //	永続 ID            → 判定とフル認証
 //	仮名（読める）      → IMSI に戻して、判定とフル認証（鍵の導出には端末が送った仮名をそのまま使う）
 //	仮名（読めない）    → 永続 ID を求める（AT_PERMANENT_ID_REQ）。すでに求めていたら拒否
-//	再認証 ID          → 仮名か永続 ID を求める（AT_FULLAUTH_ID_REQ）。その応答も再認証 ID なら永続 ID を求め、それでも永続 ID でなければ拒否
+//	再認証 ID          → 文脈があれば高速再認証（reauth.go）。なければ仮名か永続 ID を求める（AT_FULLAUTH_ID_REQ）。
+//	                     その応答も再認証 ID なら永続 ID を求め、それでも永続 ID でなければ拒否
 func (e *EngineImpl) routeIdentity(ctx context.Context, req *eap.Request, identifier uint8, identity *eap.ParsedIdentity, eapCtx *session.EAPContext) *eap.Result {
 	asked := eapCtx != nil
 	reject := func(msg string) *eap.Result {
@@ -211,10 +226,10 @@ func (e *EngineImpl) routeIdentity(ctx context.Context, req *eap.Request, identi
 		}
 		return e.requestIdentity(ctx, req, identifier, identity, eap.RequestPermanentID, asked)
 	default:
-		// 再認証の文脈を引けない再認証 ID（高速再認証は段階を分けて足す）
 		switch {
 		case !asked:
-			return e.requestIdentity(ctx, req, identifier, identity, eap.RequestFullAuthID, false)
+			// 文脈があって条件を満たせば高速再認証。そうでなければ仮名か永続 ID を求めてフル認証にする
+			return e.startReauth(ctx, req, identifier, identity)
 		case !eapCtx.PermanentIDRequested:
 			// 仮名か永続 ID を求めたのに再認証 ID が返った（端末の作りによる）。永続 ID を求める
 			return e.requestIdentity(ctx, req, identifier, identity, eap.RequestPermanentID, true)
@@ -595,7 +610,8 @@ func (e *EngineImpl) requestVectorAndBuildChallenge(
 	}
 
 	// 鍵導出（EAP-AKA' では取得先が導出した CK'・IK' から MK 以降を導出する。契約 §6.4）
-	kEncr, kAut, msk := deriveKeys(identity, vecResp)
+	keys := deriveKeys(identity, vecResp)
+	nextIDs, nextReauthID := e.nextIdentities(traceID, identity, keys.kEncr)
 
 	// EAPContext更新
 	updates := map[string]any{
@@ -603,10 +619,11 @@ func (e *EngineImpl) requestVectorAndBuildChallenge(
 		"rand":      hex.EncodeToString(vecResp.RAND),
 		"autn":      hex.EncodeToString(vecResp.AUTN),
 		"xres":      hex.EncodeToString(vecResp.XRES),
-		"k_aut":     hex.EncodeToString(kAut),
-		"msk":       hex.EncodeToString(msk),
+		"k_aut":     hex.EncodeToString(keys.kAut),
+		"msk":       hex.EncodeToString(keys.msk),
 		"source_id": vecResp.SourceID,
 	}
+	addReauthFields(updates, keys, nextReauthID)
 	if err := e.ctxStore.Update(ctx, traceID, updates); err != nil {
 		slog.Error("EAPコンテキスト更新失敗",
 			"event_id", "EAP_CTX_UPDATE_ERR",
@@ -617,7 +634,7 @@ func (e *EngineImpl) requestVectorAndBuildChallenge(
 	}
 
 	// Challenge構築
-	challengeMsg, err := e.buildChallenge(identifier+1, identity, vecResp, kAut, e.nextIdentities(traceID, identity, kEncr))
+	challengeMsg, err := e.buildChallenge(identifier+1, identity, vecResp, keys.kAut, nextIDs)
 	if err != nil {
 		slog.Error("Challenge構築失敗",
 			"event_id", "EAP_BUILD_ERR",
@@ -643,14 +660,19 @@ func (e *EngineImpl) requestVectorAndBuildChallenge(
 	}
 }
 
-// deriveKeys は K_encr・K_aut・MSK を導出する。Identity は鍵の導出に使う端末の Identity（RFC 4187 §7）。
-func deriveKeys(identity *eap.ParsedIdentity, v *source.Vector) (kEncr, kAut, msk []byte) {
+// keySet はフル認証で導出した鍵。reauthKey は高速再認証の MSK の導出に使う鍵（EAP-AKA は MK、EAP-AKA' は K_re）。
+type keySet struct {
+	kEncr, kAut, msk, reauthKey []byte
+}
+
+// deriveKeys はフル認証の鍵を導出する。Identity は鍵の導出に使う端末の Identity（RFC 4187 §7）。
+func deriveKeys(identity *eap.ParsedIdentity, v *source.Vector) keySet {
 	if identity.IsAKAPrime() {
-		keys := akaprime.DeriveKeys(identity.Raw, v.CK, v.IK)
-		return keys.K_encr, keys.K_aut, keys.MSK
+		keys := eapaka.DeriveKeysAKAPrime(identity.Raw, v.CK, v.IK)
+		return keySet{kEncr: keys.K_encr, kAut: keys.K_aut, msk: keys.MSK, reauthKey: keys.K_re}
 	}
-	keys := aka.DeriveKeys(identity.Raw, v.CK, v.IK)
-	return keys.K_encr, keys.K_aut, keys.MSK
+	keys := eapaka.DeriveKeysAKA(identity.Raw, v.CK, v.IK)
+	return keySet{kEncr: keys.K_encr, kAut: keys.K_aut, msk: keys.MSK, reauthKey: keys.MK}
 }
 
 // buildChallenge は AKA-Challenge を作る。extra は AT_MAC の前に足す属性（次の ID）。
@@ -661,50 +683,70 @@ func (e *EngineImpl) buildChallenge(identifier uint8, identity *eap.ParsedIdenti
 	return aka.BuildChallenge(identifier, v.RAND, v.AUTN, kAut, extra...)
 }
 
-// nextIdentities は、Challenge で端末に渡す次の ID（設定 RADIUS_IDENTITY_ISSUE に従う）を作り、
-// AT_IV と AT_ENCR_DATA（K_encr で暗号化した AT_NEXT_PSEUDONYM）を返す。渡さないときと、作れなかったときは nil（認証は続ける）。
-// 仮名には realm を付けない（端末が付ける）。AT_IV は毎回新しい乱数にする（RFC 4187 §10.12）。
-func (e *EngineImpl) nextIdentities(traceID string, identity *eap.ParsedIdentity, kEncr []byte) []eapaka.Attribute {
-	if !e.cfg.IdentityIssue.Pseudonym() {
-		return nil
-	}
-	warn := func(err error) []eapaka.Attribute {
-		slog.Warn("次の仮名を作れない（仮名を渡さずに続ける）",
-			"event_id", "PSEUDONYM_ISSUE_ERR",
+// nextIdentities は、フル認証の Challenge で端末に渡す次の ID（設定 RADIUS_IDENTITY_ISSUE に従う）を作り、
+// AT_IV と AT_ENCR_DATA（K_encr で暗号化した AT_NEXT_PSEUDONYM と AT_NEXT_REAUTH_ID）を返す。
+// nextReauthID は渡した再認証 ID の @ より前（渡さなければ空）。認証が成功したら、この ID で文脈を置く。
+// 渡さないときと作れなかったときは nil（認証は続ける）。
+// 仮名には realm を付けない（端末が付ける）。再認証 ID には端末の ID の realm を付ける（端末はそのまま使う。RFC 4187 §4.1.1.7）。
+// AT_IV は毎回新しい乱数にする（RFC 4187 §10.12）。
+func (e *EngineImpl) nextIdentities(traceID string, identity *eap.ParsedIdentity, kEncr []byte) (attrs []eapaka.Attribute, nextReauthID string) {
+	warn := func(eventID string, err error) {
+		slog.Warn("次のIDを作れない（渡さずに続ける）",
+			"event_id", eventID,
 			"trace_id", traceID,
 			"imsi", e.maskIMSI(identity.IMSI),
 			"error", err,
 		)
-		return nil
 	}
 	keys := e.pseudonyms.Current()
-	if keys == nil {
-		return warn(pseudonym.ErrNoKeys)
+	var inner []eapaka.Attribute
+	var nextPseudonym string
+	if e.cfg.IdentityIssue.Pseudonym() {
+		prefix := byte(pseudonym.PrefixAKA)
+		if identity.IsAKAPrime() {
+			prefix = pseudonym.PrefixAKAPrime
+		}
+		if keys == nil {
+			warn("PSEUDONYM_ISSUE_ERR", pseudonym.ErrNoKeys)
+		} else if next, err := keys.Issue(prefix, identity.IMSI, e.now()); err != nil {
+			warn("PSEUDONYM_ISSUE_ERR", err)
+		} else {
+			nextPseudonym = next
+			inner = append(inner, &eapaka.AtNextPseudonym{Pseudonym: next})
+		}
 	}
-	prefix := byte(pseudonym.PrefixAKA)
-	if identity.IsAKAPrime() {
-		prefix = pseudonym.PrefixAKAPrime
+	if e.cfg.IdentityIssue.Reauth() {
+		id, err := e.newReauthID(identity, keys)
+		if err != nil {
+			warn("REAUTH_ISSUE_ERR", err)
+		} else {
+			nextReauthID = id
+			inner = append(inner, &eapaka.AtNextReauthId{Identity: id + "@" + identity.Realm})
+		}
 	}
-	next, err := keys.Issue(prefix, identity.IMSI, e.now())
-	if err != nil {
-		return warn(err)
+	if len(inner) == 0 {
+		return nil, ""
 	}
 	iv := make([]byte, 16)
 	if _, err := io.ReadFull(e.random, iv); err != nil {
-		return warn(err)
+		warn("PSEUDONYM_ISSUE_ERR", err)
+		return nil, ""
 	}
-	encrypted, err := eapaka.EncryptAttributes(kEncr, iv, []eapaka.Attribute{&eapaka.AtNextPseudonym{Pseudonym: next}})
+	encrypted, err := eapaka.EncryptAttributes(kEncr, iv, inner)
 	if err != nil {
-		return warn(err)
+		warn("PSEUDONYM_ISSUE_ERR", err)
+		return nil, ""
 	}
-	slog.Info("次の仮名を渡す",
-		"event_id", "PSEUDONYM_ISSUED",
-		"trace_id", traceID,
-		"imsi", e.maskIMSI(identity.IMSI),
-		"next_pseudonym", next,
-		"key_indicator", keys.Issuing(),
-	)
-	return []eapaka.Attribute{&eapaka.AtIv{IV: iv}, &eapaka.AtEncrData{EncryptedData: encrypted}}
+	if nextPseudonym != "" {
+		slog.Info("次の仮名を渡す",
+			"event_id", "PSEUDONYM_ISSUED",
+			"trace_id", traceID,
+			"imsi", e.maskIMSI(identity.IMSI),
+			"next_pseudonym", nextPseudonym,
+			"key_indicator", keys.Issuing(),
+		)
+	}
+	return []eapaka.Attribute{&eapaka.AtIv{IV: iv}, &eapaka.AtEncrData{EncryptedData: encrypted}}, nextReauthID
 }
 
 // handleSubsequent はState有りの後続リクエストを処理する
@@ -727,6 +769,9 @@ func (e *EngineImpl) handleSubsequent(ctx context.Context, req *eap.Request, tra
 
 	case eapaka.SubtypeSynchronizationFailure:
 		return e.handleResync(ctx, traceID, eapCtx, pkt)
+
+	case eapaka.SubtypeReauthentication:
+		return e.handleReauthResponse(ctx, req, traceID, eapCtx, pkt)
 
 	case eapaka.SubtypeAuthenticationReject:
 		slog.Warn("Authentication-Reject受信",
@@ -851,13 +896,21 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 		return e.buildReject(pkt.Identifier)
 	}
 
+	return e.accept(ctx, req, traceID, eapCtx, pkt.Identifier, mskBytes, false)
+}
+
+// accept は、端末の応答を確かめた後の処理（フル認証と高速再認証で同じ）。
+// 状態をもう一度確かめ、セッションを作り、利用の集計に足し、高速再認証の文脈を置いて、EAP-Success を返す。
+func (e *EngineImpl) accept(ctx context.Context, req *eap.Request, traceID string, eapCtx *session.EAPContext, identifier uint8, msk []byte, isReauth bool) *eap.Result {
+	maskedIMSI := e.maskIMSI(eapCtx.IMSI)
+
 	// Accept の前に状態だけもう一度確かめる（判定から数秒の間に止めた場合のため。MVP の設計概要 §8.1 の 6）
 	if _, ok := e.loadActiveSubscriber(ctx, traceID, eapCtx.IMSI, req.NASIdentifier); !ok {
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier)
+		return e.buildReject(identifier)
 	}
 
-	// セッション作成（IMSI とテナントの索引にも足す。MVP の設計概要 §10.1）
+	// セッション作成（IMSI とテナントの索引にも足す。MVP の設計概要 §10.1）。高速再認証でも新しいセッションを作る
 	now := e.now()
 	sessionID := session.GenerateSessionID()
 	if err := e.sessStore.Create(ctx, sessions.Session{
@@ -872,10 +925,15 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(pkt.Identifier)
+		return e.buildReject(identifier)
 	}
-	// 利用の集計に認証の成功を 1 足す。書けなくても Accept は返す（段階 2-4 の J7）
-	if err := e.usage.AddAuthOK(ctx, now, eapCtx.TenantID, eapCtx.IMSI); err != nil {
+
+	// 利用の集計に成功を 1 足す（フル認証と高速再認証は別の項目）。書けなくても Accept は返す（段階 2-4 の J7）
+	addUsage := e.usage.AddAuthOK
+	if isReauth {
+		addUsage = e.usage.AddReauthOK
+	}
+	if err := addUsage(ctx, now, eapCtx.TenantID, eapCtx.IMSI); err != nil {
 		slog.Error("利用の集計に認証の成功を足せない",
 			"event_id", "USAGE_WRITE_ERR",
 			"trace_id", traceID,
@@ -883,19 +941,26 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 		)
 	}
 
+	// 次の高速再認証の文脈を置く（再認証 ID を渡したときだけ）。置けなくても Accept は返す（次はフル認証になる）
+	e.storeReauthContext(ctx, traceID, eapCtx, now, isReauth)
+
 	// EAPContext削除
 	_ = e.ctxStore.Delete(ctx, traceID)
 
 	// EAP-Success構築
-	eapSuccess, _ := eap.BuildEAPSuccess(pkt.Identifier)
+	eapSuccess, _ := eap.BuildEAPSuccess(identifier)
 
 	var vlanID string
 	if eapCtx.VlanID > 0 {
 		vlanID = strconv.Itoa(eapCtx.VlanID)
 	}
 
-	slog.Info("認証成功",
-		"event_id", "AUTH_SUCCESS",
+	msg, eventID := "認証成功", "AUTH_SUCCESS"
+	if isReauth {
+		msg, eventID = "高速再認証成功", "REAUTH_SUCCESS"
+	}
+	slog.Info(msg,
+		"event_id", eventID,
 		"trace_id", traceID,
 		"imsi", maskedIMSI,
 		"tenant_id", eapCtx.TenantID,
@@ -909,7 +974,7 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 		EAPMessage:     eapSuccess,
 		IMSI:           eapCtx.IMSI,
 		SessionID:      sessionID,
-		MSK:            mskBytes,
+		MSK:            msk,
 		VlanID:         vlanID,
 		SessionTimeout: eapCtx.SessionTimeout,
 	}
@@ -988,7 +1053,8 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 	}
 
 	// 新しい鍵導出
-	kEncr, kAut, msk := deriveKeys(identity, vecResp)
+	keys := deriveKeys(identity, vecResp)
+	nextIDs, nextReauthID := e.nextIdentities(traceID, identity, keys.kEncr)
 
 	// EAPContext更新（新RAND/AUTN/XRES/Kaut/MSK + resync_count++）
 	updates := map[string]any{
@@ -996,11 +1062,12 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 		"rand":         hex.EncodeToString(vecResp.RAND),
 		"autn":         hex.EncodeToString(vecResp.AUTN),
 		"xres":         hex.EncodeToString(vecResp.XRES),
-		"k_aut":        hex.EncodeToString(kAut),
-		"msk":          hex.EncodeToString(msk),
+		"k_aut":        hex.EncodeToString(keys.kAut),
+		"msk":          hex.EncodeToString(keys.msk),
 		"source_id":    vecResp.SourceID,
 		"resync_count": eapCtx.ResyncCount + 1,
 	}
+	addReauthFields(updates, keys, nextReauthID)
 	if err := e.ctxStore.Update(ctx, traceID, updates); err != nil {
 		slog.Error("EAPコンテキスト更新失敗（再同期）",
 			"event_id", "EAP_CTX_UPDATE_ERR",
@@ -1011,7 +1078,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 	}
 
 	// 新Challenge構築
-	challengeMsg, err := e.buildChallenge(pkt.Identifier+1, identity, vecResp, kAut, e.nextIdentities(traceID, identity, kEncr))
+	challengeMsg, err := e.buildChallenge(pkt.Identifier+1, identity, vecResp, keys.kAut, nextIDs)
 	if err != nil {
 		slog.Error("Challenge構築失敗（再同期）",
 			"event_id", "EAP_BUILD_ERR",
