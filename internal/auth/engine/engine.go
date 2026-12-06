@@ -93,7 +93,7 @@ func (e *EngineImpl) Process(ctx context.Context, req *eap.Request) *eap.Result 
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(0)
+		return e.buildReject(eap.GetEAPIdentifier(req.EAPMessage))
 	}
 
 	return e.handleSubsequent(ctx, req, traceID, eapCtx)
@@ -117,7 +117,7 @@ func (e *EngineImpl) handleIdentity(ctx context.Context, req *eap.Request) *eap.
 				"trace_id", req.TraceID,
 				"error", err,
 			)
-			return e.buildReject(identifier + 1)
+			return e.buildReject(identifier)
 		}
 		rawIdentity = id
 		slog.Info("EAP-Response/Identity受信",
@@ -133,7 +133,7 @@ func (e *EngineImpl) handleIdentity(ctx context.Context, req *eap.Request) *eap.
 				"trace_id", req.TraceID,
 				"error", err,
 			)
-			return e.buildReject(0)
+			return e.buildReject(eap.GetEAPIdentifier(req.EAPMessage))
 		}
 
 		// Subtype=Identity確認
@@ -152,7 +152,7 @@ func (e *EngineImpl) handleIdentity(ctx context.Context, req *eap.Request) *eap.
 				"event_id", "EAP_IDENTITY_INVALID",
 				"trace_id", req.TraceID,
 			)
-			return e.buildReject(identifier + 1)
+			return e.buildReject(identifier)
 		}
 		rawIdentity = id
 	}
@@ -162,7 +162,7 @@ func (e *EngineImpl) handleIdentity(ctx context.Context, req *eap.Request) *eap.
 	identity, err := eap.ParseIdentity(rawIdentity)
 	if err != nil {
 		e.logIdentityError(req.TraceID, rawIdentity, err)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	// フル認証誘導（仮名/再認証ID）
@@ -219,7 +219,7 @@ func (e *EngineImpl) handleFullAuthRedirect(ctx context.Context, req *eap.Reques
 			"trace_id", req.TraceID,
 			"error", err,
 		)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	// AKA-Identity Request構築
@@ -230,7 +230,7 @@ func (e *EngineImpl) handleFullAuthRedirect(ctx context.Context, req *eap.Reques
 			"trace_id", req.TraceID,
 			"error", err,
 		)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	// Stage更新: WAITING_IDENTITY
@@ -242,7 +242,7 @@ func (e *EngineImpl) handleFullAuthRedirect(ctx context.Context, req *eap.Reques
 			"trace_id", req.TraceID,
 			"error", err,
 		)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	return &eap.Result{
@@ -263,7 +263,7 @@ func (e *EngineImpl) handlePermanentIdentity(ctx context.Context, req *eap.Reque
 		if ctxExists {
 			_ = e.ctxStore.Delete(ctx, req.TraceID)
 		}
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	// 状態遷移: IDENTITY_RECEIVED → WAITING_VECTOR
@@ -273,7 +273,7 @@ func (e *EngineImpl) handlePermanentIdentity(ctx context.Context, req *eap.Reque
 			"trace_id", req.TraceID,
 			"error", err,
 		)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	fields := map[string]any{
@@ -310,7 +310,7 @@ func (e *EngineImpl) handlePermanentIdentity(ctx context.Context, req *eap.Reque
 			"imsi", maskedIMSI,
 			"error", err,
 		)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	// Vector取得 + Challenge構築
@@ -488,7 +488,7 @@ func (e *EngineImpl) requestVectorAndBuildChallenge(
 	if err != nil {
 		e.logVectorError(err, traceID, maskedIMSI)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	// 鍵導出（EAP-AKA' では取得先が導出した CK'・IK' から MK 以降を導出する。契約 §6.4）
@@ -510,7 +510,7 @@ func (e *EngineImpl) requestVectorAndBuildChallenge(
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	// Challenge構築
@@ -521,7 +521,7 @@ func (e *EngineImpl) requestVectorAndBuildChallenge(
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(identifier + 1)
+		return e.buildReject(identifier)
 	}
 
 	slog.Info("Challenge送信",
@@ -568,7 +568,7 @@ func (e *EngineImpl) handleSubsequent(ctx context.Context, req *eap.Request, tra
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(0)
+		return e.buildReject(eap.GetEAPIdentifier(req.EAPMessage))
 	}
 
 	// Subtype分岐
@@ -586,7 +586,7 @@ func (e *EngineImpl) handleSubsequent(ctx context.Context, req *eap.Request, tra
 			"imsi", e.maskIMSI(eapCtx.IMSI),
 		)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 
 	case eapaka.SubtypeClientError:
 		slog.Warn("Client-Error受信",
@@ -595,7 +595,7 @@ func (e *EngineImpl) handleSubsequent(ctx context.Context, req *eap.Request, tra
 			"imsi", e.maskIMSI(eapCtx.IMSI),
 		)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 
 	case eapaka.SubtypeIdentity:
 		// WAITING_IDENTITY状態の場合のみ受け入れ
@@ -607,7 +607,7 @@ func (e *EngineImpl) handleSubsequent(ctx context.Context, req *eap.Request, tra
 			"trace_id", traceID,
 			"stage", eapCtx.Stage,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 
 	default:
 		slog.Warn("未知のSubtype",
@@ -615,7 +615,7 @@ func (e *EngineImpl) handleSubsequent(ctx context.Context, req *eap.Request, tra
 			"trace_id", traceID,
 			"subtype", pkt.Subtype,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 }
 
@@ -628,7 +628,7 @@ func (e *EngineImpl) handleIdentityResponse(ctx context.Context, req *eap.Reques
 			"trace_id", traceID,
 		)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 	e.logIdentityMismatch(req, rawIdentity)
 
@@ -636,7 +636,7 @@ func (e *EngineImpl) handleIdentityResponse(ctx context.Context, req *eap.Reques
 	if err != nil {
 		e.logIdentityError(traceID, rawIdentity, err)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	if !identity.IsPermanent() {
@@ -646,7 +646,7 @@ func (e *EngineImpl) handleIdentityResponse(ctx context.Context, req *eap.Reques
 			"identity", e.maskUserName(rawIdentity),
 		)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// 状態遷移: WAITING_IDENTITY → IDENTITY_RECEIVED
@@ -656,7 +656,7 @@ func (e *EngineImpl) handleIdentityResponse(ctx context.Context, req *eap.Reques
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	return e.handlePermanentIdentity(ctx, req, pkt.Identifier, identity, true)
@@ -673,7 +673,7 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 			"trace_id", traceID,
 			"stage", eapCtx.Stage,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// Valkey保存値の復元
@@ -686,7 +686,7 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// Challenge応答検証（AKA/AKA'分岐）
@@ -713,13 +713,13 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 			"error", verifyErr,
 		)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// Accept の前に状態だけもう一度確かめる（判定から数秒の間に止めた場合のため。MVP の設計概要 §8.1 の 6）
 	if _, ok := e.loadActiveSubscriber(ctx, traceID, eapCtx.IMSI, req.NASIdentifier); !ok {
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// セッション作成（IMSI とテナントの索引にも足す。MVP の設計概要 §10.1）
@@ -737,7 +737,7 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 	// 利用の集計に認証の成功を 1 足す。書けなくても Accept は返す（段階 2-4 の J7）
 	if err := e.usage.AddAuthOK(ctx, now, eapCtx.TenantID, eapCtx.IMSI); err != nil {
@@ -752,7 +752,7 @@ func (e *EngineImpl) handleChallengeResponse(ctx context.Context, req *eap.Reque
 	_ = e.ctxStore.Delete(ctx, traceID)
 
 	// EAP-Success構築
-	eapSuccess, _ := eap.BuildEAPSuccess(pkt.Identifier + 1)
+	eapSuccess, _ := eap.BuildEAPSuccess(pkt.Identifier)
 
 	var vlanID string
 	if eapCtx.VlanID > 0 {
@@ -791,7 +791,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 			"trace_id", traceID,
 			"stage", eapCtx.Stage,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// 再同期回数チェック
@@ -803,7 +803,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 			"resync_count", eapCtx.ResyncCount,
 		)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// AT_AUTS抽出
@@ -814,7 +814,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 			"trace_id", traceID,
 			"imsi", maskedIMSI,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// 直前の Challenge の RAND と AUTS で、同じ取得先から取り直す（契約 §8）
@@ -825,7 +825,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 			"trace_id", traceID,
 			"imsi", maskedIMSI,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 	vecResp, err := e.vectorClient.Fetch(ctx, &source.Request{
 		IMSI:     eapCtx.IMSI,
@@ -838,7 +838,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 	if err != nil {
 		e.logVectorError(err, traceID, maskedIMSI)
 		_ = e.ctxStore.Delete(ctx, traceID)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// Identity情報復元（鍵導出には、判定のときに保存した端末の Identity を使う）
@@ -872,7 +872,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	// 新Challenge構築
@@ -883,7 +883,7 @@ func (e *EngineImpl) handleResync(ctx context.Context, traceID string, eapCtx *s
 			"trace_id", traceID,
 			"error", err,
 		)
-		return e.buildReject(pkt.Identifier + 1)
+		return e.buildReject(pkt.Identifier)
 	}
 
 	slog.Info("再同期Challenge送信",

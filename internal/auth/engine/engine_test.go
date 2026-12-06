@@ -774,3 +774,51 @@ func TestEngine_VectorErrorLogs(t *testing.T) {
 		})
 	}
 }
+
+// EAP-Success と EAP-Failure の Identifier は、直前の EAP-Response の Identifier と同じにする（RFC 3748 §4.2）。
+func TestEngine_SuccessFailureIdentifier(t *testing.T) {
+	t.Run("Success", func(t *testing.T) {
+		env := newEnv(t)
+		identity := "0" + testIMSI + testRealm
+		res := env.eng.Process(t.Context(), env.request(identity, identityMsg(41, identity), ""))
+		if res.Action != eap.ActionChallenge || eap.GetEAPIdentifier(res.EAPMessage) != 42 {
+			t.Fatalf("challenge = %+v, want Identifier 42", res)
+		}
+		c, _ := env.ctx.Get(t.Context(), testTraceID)
+		kAut, _ := hex.DecodeString(c.Kaut)
+		res = env.eng.Process(t.Context(), env.request(identity, challengeResp(t, 42, eapaka.TypeAKA, kAut, testXRES), testTraceID))
+		if res.Action != eap.ActionAccept || eapCode(res) != 3 {
+			t.Fatalf("result = %+v, want Accept", res)
+		}
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 42 {
+			t.Errorf("EAP-Success Identifier = %d, want 42", got)
+		}
+	})
+	t.Run("Failure（最初の要求）", func(t *testing.T) {
+		env := newEnv(t)
+		identity := "0440100000000000" + testRealm // 登録のない IMSI
+		res := env.eng.Process(t.Context(), env.request(identity, identityMsg(7, identity), ""))
+		wantReject(t, res)
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 7 {
+			t.Errorf("EAP-Failure Identifier = %d, want 7", got)
+		}
+	})
+	t.Run("Failure（会話の状態がない）", func(t *testing.T) {
+		env := newEnv(t)
+		res := env.eng.Process(t.Context(), env.request("", akaMsg(9, eapaka.TypeAKA, eapaka.SubtypeChallenge), "no-such-trace"))
+		wantReject(t, res)
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 9 {
+			t.Errorf("EAP-Failure Identifier = %d, want 9", got)
+		}
+	})
+	t.Run("Failure（Challenge の応答の誤り）", func(t *testing.T) {
+		env := newEnv(t)
+		identity := "0" + testIMSI + testRealm
+		env.startChallenge(t, identity)
+		res := env.eng.Process(t.Context(), env.request(identity, challengeResp(t, 2, eapaka.TypeAKA, make([]byte, 16), testXRES), testTraceID))
+		wantReject(t, res)
+		if got := eap.GetEAPIdentifier(res.EAPMessage); got != 2 {
+			t.Errorf("EAP-Failure Identifier = %d, want 2", got)
+		}
+	})
+}
