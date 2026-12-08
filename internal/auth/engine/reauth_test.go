@@ -10,6 +10,7 @@ import (
 
 	"github.com/oyaguma3/aka-radius/internal/auth/config"
 	"github.com/oyaguma3/aka-radius/internal/auth/eap"
+	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/reauth"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	eapaka "github.com/oyaguma3/go-eapaka"
@@ -572,4 +573,82 @@ func TestEngine_ReauthNoContextAtTheEndOfLife(t *testing.T) {
 	if len(rs.m) != 0 || strings.Contains(logs.String(), "REAUTH_ISSUED") {
 		t.Fatalf("a context was stored or REAUTH_ISSUED was logged at the end of the lifetime")
 	}
+}
+
+// ほかの EAP サーバーが realm を付けずに渡した再認証 ID・仮名を持ったままの端末は、それを realm なしで出す（RFC 4187 §4.1.1.7）。
+// 拒否せずに、フル認証の ID を求め直す。発行の設定によらない。
+func TestEngine_TemporaryIDWithoutRealm(t *testing.T) {
+	const foreignReauth, foreignPseudonym = "4e21e2e6e0c1adcf7310d", "2f0e1d2c3b4a596877665"
+	permanent := "0" + testIMSI + testRealm
+	identityResp := func(id uint8, identity string) []byte {
+		return akaMsg(id, eapaka.TypeAKA, eapaka.SubtypeIdentity, &eapaka.AtIdentity{Identity: identity})
+	}
+	for _, issue := range []config.IdentityIssue{config.IssueNone, config.IssuePseudonym, config.IssueBoth} {
+		t.Run("再認証 ID（"+string(issue)+"）", func(t *testing.T) {
+			logs := captureLogs(t)
+			env := pseudonymEnv(t, issue)
+			env.eng.SetReauthStore(&fakeReauthStore{m: map[string]reauth.Context{}, ttl: map[string]time.Duration{}})
+			res := env.eng.Process(t.Context(), env.request(foreignReauth, identityMsg(1, foreignReauth), ""))
+			if got := identityReqKind(t, res); got != "fullauth" {
+				t.Fatalf("request = %s, want fullauth", got)
+			}
+			wantLog(t, logs, "REAUTH_FALLBACK")
+			// 端末は、持っていたほかのサーバーの仮名（realm は端末が付ける）を返す。読めないので永続 ID を求める
+			res = env.eng.Process(t.Context(), env.request("", identityResp(2, foreignPseudonym+testRealm), testTraceID))
+			if got := identityReqKind(t, res); got != "permanent" {
+				t.Fatalf("request = %s, want permanent", got)
+			}
+			res = env.eng.Process(t.Context(), env.request("", identityResp(3, permanent), testTraceID))
+			if res.Action != eap.ActionChallenge || res.IMSI != testIMSI {
+				t.Fatalf("result = %+v, want Challenge", res)
+			}
+			if strings.Contains(logs.String(), "EAP_IDENTITY_INVALID") {
+				t.Errorf("EAP_IDENTITY_INVALID was logged: %s", logs.String())
+			}
+		})
+	}
+	t.Run("仮名", func(t *testing.T) {
+		logs := captureLogs(t)
+		env := pseudonymEnv(t, config.IssueBoth)
+		res := env.eng.Process(t.Context(), env.request(foreignPseudonym, identityMsg(1, foreignPseudonym), ""))
+		if got := identityReqKind(t, res); got != "permanent" {
+			t.Fatalf("request = %s, want permanent", got)
+		}
+		wantLog(t, logs, "PSEUDONYM_UNREADABLE")
+		res = env.eng.Process(t.Context(), env.request("", identityResp(2, permanent), testTraceID))
+		if res.Action != eap.ActionChallenge || res.IMSI != testIMSI {
+			t.Fatalf("result = %+v, want Challenge", res)
+		}
+	})
+	t.Run("永続 ID は realm がなければ今までどおり拒否する", func(t *testing.T) {
+		env := pseudonymEnv(t, config.IssueBoth)
+		wantReject(t, env.eng.Process(t.Context(), env.request("", identityMsg(1, "0"+testIMSI), "")))
+		if len(env.fetcher.reqs) != 0 {
+			t.Fatal("source was called")
+		}
+	})
+}
+
+// realm のない ID で始まった認証では、次の再認証 ID にも realm を付けない（「ID@」という形を渡さない）。
+func TestEngine_NextReauthIDWithoutRealm(t *testing.T) {
+	t.Run("フル認証（realm のない仮名）", func(t *testing.T) {
+		env, rs := reauthEnv(t)
+		own, err := keyring(t, testPseudonymKey).Issue(pseudonym.PrefixAKA, testIMSI, testPseudonymNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, next := fullAuthAs(t, env, eapaka.TypeAKA, own, 1)
+		if len(next) != reauth.IDLength || strings.Contains(next, "@") || rs.only(t).ID != next {
+			t.Fatalf("next reauth id = %q", next)
+		}
+	})
+	t.Run("高速再認証（realm を落とした再認証 ID）", func(t *testing.T) {
+		env, _ := reauthEnv(t)
+		p, withRealm := fullAuth(t, env, eapaka.TypeAKA)
+		user, _, _ := strings.Cut(withRealm, "@")
+		_, _, _, next := reauthRequest(t, env, p, user)
+		if len(next) != reauth.IDLength || strings.Contains(next, "@") {
+			t.Fatalf("next reauth id = %q", next)
+		}
+	})
 }

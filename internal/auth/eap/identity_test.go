@@ -128,6 +128,55 @@ func TestParseIdentity_MissingRealm(t *testing.T) {
 	}
 }
 
+// 永続 ID は、EAP-AKA' でも realm がなければ断る。
+func TestParseIdentity_MissingRealmAKAPrime(t *testing.T) {
+	_, err := ParseIdentity("6001010123456789")
+	if !errors.Is(err, ErrMissingRealm) {
+		t.Errorf("got %v, want ErrMissingRealm", err)
+	}
+}
+
+// 仮名と再認証 ID は realm がなくても受ける（渡したサーバーが realm を付けなければ、端末は realm なしで返す）。
+func TestParseIdentity_TemporaryWithoutRealm(t *testing.T) {
+	for _, tt := range []struct {
+		identity string
+		kind     string
+		eapType  uint8
+	}{
+		{"2f0e1d2c3b4a59687766", "pseudonym", eapaka.TypeAKA},
+		{"4e21e2e6e0c1adcf7310d", "reauth", eapaka.TypeAKA},
+		{"7f0e1d2c3b4a59687766", "pseudonym", eapaka.TypeAKAPrime},
+		{"8e21e2e6e0c1adcf7310d", "reauth", eapaka.TypeAKAPrime},
+	} {
+		got, err := ParseIdentity(tt.identity)
+		if err != nil {
+			t.Errorf("%s: %v", tt.identity, err)
+			continue
+		}
+		if got.Kind() != tt.kind || got.EAPType != tt.eapType || got.Realm != "" || got.User() != tt.identity || got.Raw != tt.identity || got.IMSI != "" {
+			t.Errorf("%s: %+v", tt.identity, got)
+		}
+		if next := got.WithRealm("4next"); next != "4next" {
+			t.Errorf("%s: WithRealm = %q", tt.identity, next)
+		}
+	}
+	// realm があれば、渡す ID にも同じ realm を付ける
+	got, err := ParseIdentity("4abc@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := got.WithRealm("4next"); next != "4next@example.org" {
+		t.Errorf("WithRealm = %q", next)
+	}
+	// EAP-SIM の ID と、種別の分からない ID は、realm がなくても今までどおりの誤り
+	if _, err := ParseIdentity("5reauth"); !errors.Is(err, ErrMissingRealm) {
+		t.Errorf("got %v, want ErrMissingRealm", err)
+	}
+	if _, err := ParseIdentity("anonymous"); !errors.Is(err, ErrMissingRealm) {
+		t.Errorf("got %v, want ErrMissingRealm", err)
+	}
+}
+
 func TestParseIdentity_EmptyString(t *testing.T) {
 	_, err := ParseIdentity("")
 	if !errors.Is(err, ErrInvalidIdentity) {

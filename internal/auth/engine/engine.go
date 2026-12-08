@@ -770,7 +770,7 @@ func (e *EngineImpl) nextIdentities(traceID string, identity *eap.ParsedIdentity
 			warn("REAUTH_ISSUE_ERR", err)
 		} else {
 			nextReauthID = id
-			inner = append(inner, &eapaka.AtNextReauthId{Identity: id + "@" + identity.Realm})
+			inner = append(inner, &eapaka.AtNextReauthId{Identity: identity.WithRealm(id)})
 		}
 	}
 	if len(inner) == 0 {

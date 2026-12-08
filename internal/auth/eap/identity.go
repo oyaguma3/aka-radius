@@ -25,7 +25,7 @@ type ParsedIdentity struct {
 	Type    IdentityType // Identity種別
 	IMSI    string       // 永続IDの場合のIMSI（先頭プレフィックス除く）
 	Raw     string       // 元のIdentity文字列
-	Realm   string       // @以降の部分
+	Realm   string       // @以降の部分（realm のない仮名・再認証 ID では空）
 	EAPType uint8        // eapaka.TypeAKA(23) or eapaka.TypeAKAPrime(50)
 	// StaleIMSI は、期限を過ぎた仮名から戻した IMSI（ログに残すだけ。判定と認証には使わない）
 	StaleIMSI string
@@ -44,7 +44,9 @@ func ParseIdentity(identity string) (*ParsedIdentity, error) {
 
 	// @でRealmを分離
 	userPart, realm, found := strings.Cut(identity, "@")
-	if !found {
+	if !found && !temporaryPrefix(identity[0]) {
+		// 永続 ID には realm が要る。仮名と再認証 ID は、渡したサーバーが realm を付けなければ端末は realm なしで返す
+		// （RFC 4187 §4.1.1.7。ほかの EAP サーバーが渡した ID を持ったままの端末）。受けて、フル認証の ID を求め直す
 		return nil, ErrMissingRealm
 	}
 
@@ -89,6 +91,24 @@ func ParseIdentity(identity string) (*ParsedIdentity, error) {
 	}
 
 	return parsed, nil
+}
+
+// temporaryPrefix は、先頭の 1 文字が仮名か再認証 ID のものかどうかを返す。
+func temporaryPrefix(prefix byte) bool {
+	switch prefix {
+	case byte(IdentityPrefixAKAPseudonym), byte(IdentityPrefixAKAReauth),
+		byte(IdentityPrefixAKAPrimePseudonym), byte(IdentityPrefixAKAPrimeReauth):
+		return true
+	}
+	return false
+}
+
+// WithRealm は、端末に渡す ID（@ より前）に、端末が出した ID と同じ realm を付けて返す。realm のない ID で始まった認証では付けない。
+func (p *ParsedIdentity) WithRealm(user string) string {
+	if p.Realm == "" {
+		return user
+	}
+	return user + "@" + p.Realm
 }
 
 // IsPseudonym は仮名（'2' or '7'）かどうかを判定する
