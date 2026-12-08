@@ -161,7 +161,7 @@ func (e *EngineImpl) startReauth(ctx context.Context, req *eap.Request, identifi
 	if rc.Count+1 < e.cfg.ReauthMaxCount {
 		// 上限に達する回には次の再認証 ID を渡さない（その次はフル認証）
 		if nextID, err = e.newReauthID(identity, e.pseudonyms.Current()); err == nil {
-			inner = append(inner, &eapaka.AtNextReauthId{Identity: nextID + "@" + identity.Realm})
+			inner = append(inner, &eapaka.AtNextReauthId{Identity: identity.WithRealm(nextID)})
 		} else {
 			// 次の再認証 ID を渡さずに続ける（この再認証は通す。その次はフル認証になる）
 			slog.Warn("次のIDを作れない（渡さずに続ける）",

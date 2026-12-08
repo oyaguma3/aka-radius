@@ -554,6 +554,11 @@ auth は、読めない仮名を受けると、永続 ID を求める（AT_PERMA
 - 直し方（端末の側）: その設定をオフにする。確かめたのは、これで直ること。ネットワークの設定の削除と登録し直しは、確かめた OS では効かなかった（仮名が消えない。削除で直る端末があるかは確かめていない）。
 - 端末が、求めた後にまた仮名を返したときは `EAP_IDENTITY_INVALID`（`identity_type` が `pseudonym`）で拒否になる。応答がなければ何も出ない。扱いは同じ。
 
+ほかの EAP サーバーから移ってきた端末:
+
+- 前のサーバーの仮名と再認証 ID を持ったまま来ることがある。再認証 ID は、前のサーバーが realm を付けずに渡していると、端末も realm なし（`@` のない ID）で出す。auth はどちらも受けて、仮名か永続 ID を求め直す（`REAUTH_FALLBACK` の `no_context`、`PSEUDONYM_UNREADABLE` の `format` か `unknown_key`、`EAP_FULLAUTH_ID_REQUESTED`・`EAP_PERMANENT_ID_REQUESTED`）。端末が永続 ID を返せば、フル認証で通る。運用の作業は要らない。
+- realm のない仮名と再認証 ID を受けない版（`EAP_IDENTITY_INVALID` の `error` が `missing realm in identity`）では、こうした端末は最初の Identity で拒否され、端末の再起動でも直らない。この対応の入った版に上げる。
+
 起こさないために:
 
 - 鍵のファイルを失わない（13.4）。
