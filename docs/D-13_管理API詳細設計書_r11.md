@@ -216,7 +216,7 @@ auth は、再認証 ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `reauth` �
 | `stampVendorId`・`stampVendorType` | `RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`（エッジの設定と同じかを確かめるため） |
 | `adminClients`・`adminClientsLoadedAt` | ピンの識別名と、読んだ時刻 |
 
-- `reauthContextCount` は `/status` を読んだ時点の数で、`sessionCount` のような定期の数え上げではない。再認証 ID を渡さない設定にしても、置いてある文脈は期限（フル認証から `RADIUS_REAUTH_MAX_AGE`。今の既定は 24 時間）まで数に残る（使われずに消える）。高速再認証の会話の途中（文脈を取り出してから、成功して次の文脈を置くまで）は、その加入者を数えない。
+- `reauthContextCount` は `/status` を読んだ時点の数で、`sessionCount` のような定期の数え上げではない。再認証 ID を渡さない設定にしても、置いてある文脈は期限（フル認証から `RADIUS_REAUTH_MAX_AGE`。既定は 24 時間）まで数に残る（使われずに消える）。高速再認証の会話の途中（文脈を取り出してから、成功して次の文脈を置くまで）は、その加入者を数えない。
 - 遮断器の状態は auth の中にあるので、auth が状態の変わったときと 30 秒ごとに `stat:sources` に書き、admin はそれを読む（`state`・`since`・`reportedAt`。段階 2-5 の K4）。報告がなければ `circuitBreaker` を返さない。`reportedAt` が 1 分より古ければ、auth が止まっているか Valkey に書けていない。
 
 ### 7.2 `GET /sources`
@@ -238,7 +238,7 @@ RADIUS クライアント（`client:{ip}` と索引 `clients`）を IP の順に
 - `date`（日本時間の `YYYY-MM-DD`）が必須（段階 2-4 の J10）。その日の索引 `usage:idx:{yyyymmdd}` から、IMSI・テナントごとの集計（フル認証の成功 `authOk`、高速再認証の成功 `reauthOk`、セッションの数、時間、送受信の量）を返す。
 - 集計は 8 日で消えるので、取り出せるのは 7 日前まで。aka-ossbss が毎日取り出して課金レコードの材料にする。
 - 刻印のないパケットの集計はテナント `0` に入る（設計概要 §10.2）。
-- `authOk` はフル認証の Access-Accept だけを数え、高速再認証の Access-Accept は `reauthOk`（2.1.0 で足した）に数える（設計概要 §10.2。PR9）。課金レコードの「認証の成功」は `authOk` のまま。`reauthOk` はいつも返す（高速再認証がなければ 0）。高速再認証を使わない設定（今の既定）では、`authOk` の値は 2.0.0 と変わらない。
+- `authOk` はフル認証の Access-Accept だけを数え、高速再認証の Access-Accept は `reauthOk`（2.1.0 で足した）に数える（設計概要 §10.2。PR9）。課金レコードの「認証の成功」は `authOk` のまま。`reauthOk` はいつも返す（高速再認証がなければ 0）。高速再認証を使わない設定（`RADIUS_IDENTITY_ISSUE` が既定の `none`、または `pseudonym`）では、`authOk` の値は 2.0.0 と変わらない。
 
 ## 8. 監査ログ
 
@@ -307,4 +307,4 @@ RADIUS クライアント（`client:{ip}` と索引 `clients`）を IP の順に
 | r8 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 4（ビルドの版の埋め込み、停止の猶予、`VALKEY_PASSWORD` が空なら compose が断ること）の反映: §6.1 の起動ログ `starting provisioning-api` に `build` を追加。§7.1 に `build`（`main.build`。Dockerfile の `ARG VERSION=dev` と `-X main.build=${VERSION}`、compose の `POC_VERSION`）と API の版の `version` との違いを追記し、§4.4 の `version` に注記。§8.1.2 に `POC_VERSION` を追加し、`VALKEY_PASSWORD` が空なら compose が断ることを追記。§8.2 に build.args と `stop_grace_period: 20s`（停止の上限 10秒が Docker の既定の猶予と同じだったため）を追加。provisioning-api のバージョン（API 0.4.0）は変えていない |
 | r9 | 2026-10-12 | PoC セット（eapaka-pocset）の品質改善のステップ 6（文書の整理）の反映: §9 のテスト方針の単体・結合の記録で、T-02・T-03 の参照から版数を外した（4 か所。今の版はドキュメント一覧で分かるため、参照に版を書かない） |
 | r10 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: 番号を残して「管理API 詳細設計書」に作り直した（Provisioning API 0.4.0 の後継の管理API 2.0.0、`/admin/v2`）。口の項目と形は OpenAPI（`docs/openapi/admin-api.yaml`）を正にして写さず、方針、認証（mTLS とピンのファイル、`SIGHUP`、`ADMIN_CLIENT_REJECTED`）、ヘッダー、エラーと `cause`、状態の規則、ページ送り、読み出しの口の作り、監査ログの `action`、実装の構成と試験を書いた |
-| r11 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.6・§10.2・§11.2、§17.1 の「仮名と高速再認証で決めたこと」の PR7・PR9・PR10）の反映。管理API を 2.1.0 にした（口と項目を足しただけで、2.0.0 の呼び出し側はそのまま動く）: 5.4 を新設（高速再認証の文脈。`PUT …/state`・`PATCH`・`reinstate`・`DELETE` の副作用として同じ Lua の中で文脈を消すこと、文脈だけを消す `DELETE /subscribers/{imsi}/reauth` と、同じ働きのノードの上のコマンド `reauth clear`）、7.1 に `/status` の `reauthContextCount`、7.5 に `/usage` の `reauthOk`（`authOk` はフル認証だけ）、8 章に監査ログ `subscriber.reauth.clear`、9 章に `internal/reauth`、10 章の試験、11 章（版と互換）を新設。1 章と 5.2 を合わせた |
+| r11 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.6・§10.2・§11.2、§17.1 の「仮名と高速再認証で決めたこと」の PR7・PR9・PR10）の反映。管理API を 2.1.0 にした（口と項目を足しただけで、2.0.0 の呼び出し側はそのまま動く）: 5.4 を新設（高速再認証の文脈。`PUT …/state`・`PATCH`・`reinstate`・`DELETE` の副作用として同じ Lua の中で文脈を消すこと、文脈だけを消す `DELETE /subscribers/{imsi}/reauth` と、同じ働きのノードの上のコマンド `reauth clear`）、7.1 に `/status` の `reauthContextCount`、7.5 に `/usage` の `reauthOk`（`authOk` はフル認証だけ）、8 章に監査ログ `subscriber.reauth.clear`、9 章に `internal/reauth`、10 章の試験、11 章（版と互換）を新設。1 章と 5.2 を合わせた 2026-12-09: 5 章の「今の既定」という言い回しを、設定の名前と値に改めた（内容は変えていない。版は上げていない） |
