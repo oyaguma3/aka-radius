@@ -1,4 +1,4 @@
-# D-09 Auth Server詳細設計書 (r27)
+# D-09 Auth Server詳細設計書 (r28)
 
 ## ■セクション1: 概要
 
@@ -14,20 +14,21 @@
 
 | 範囲 | 内容 | 節 |
 |------|------|----|
-| 設定と起動 | 環境変数、起動の順、`SIGHUP` の読み直し（取得先の登録簿と仮名の鍵のファイル）、停止、healthcheck | §3 |
+| 設定と起動 | 環境変数、起動の順、`SIGHUP` の読み直し（取得先の登録簿、仮名の鍵のファイル、CUI の鍵のファイル）、停止、healthcheck | §3 |
 | UDP の受け口 | 共有シークレットの解決、重複応答のキャッシュ、要求の期限、同時処理の上限、パニックの回復（auth と acct に共通の `internal/radiussrv`） | §4 |
 | RADIUS 処理 | Message-Authenticator の検証、属性の取り出し、応答の組み立て、Proxy-State、Status-Server | §5 |
 | EAP-AKA / EAP-AKA' | Identity の取り方、ID の要求（AKA-Identity）、状態機械、鍵の導出、Challenge の検証、再同期 | §6 |
 | 仮名と高速再認証 | 仮名の発行と読み取り（鍵のファイルと世代、期限）、再認証 ID の発行、高速再認証の文脈・流れ・応答の検証、フル認証へ落とす条件 | §6.12・§6.13 |
 | 認証ベクターの取得 | 取得先の登録簿、取得先ごとの mTLS の接続と遮断器、契約に合わせた要求と応答の確かめ | §7 |
 | 認可 | ベクターを取る前の判定（加入者の有無・状態・テナントの刻印・ルール）、Access-Accept の属性 | §8 |
+| Chargeable-User-Identity | Access-Request の Chargeable-User-Identity の有無と Operator-Name の読み取り、Access-Accept に返す条件と値（加入者ごとの回転・固定）、CUI の鍵のファイル | §8.8 |
 | セッションと利用の集計 | EAP の会話の状態、セッションと索引の作成、利用の集計の `auth_ok`（フル認証）と `reauth_ok`（高速再認証） | §9 |
 
 ### 1.3 関連ドキュメント
 
 | 文書 | 参照内容 |
 |------|---------|
-| 設計概要（`docs/design-overview.md`） | 決定事項、データの一覧（§6）、取得先（§7）、認可（§8）、仮名（§8.5）、高速再認証（§8.6）、重複応答のキャッシュ（§9） |
+| 設計概要（`docs/design-overview.md`） | 決定事項、データの一覧（§6）、取得先（§7）、認可（§8）、仮名（§8.5）、高速再認証（§8.6）、Chargeable-User-Identity（§8.7）、重複応答のキャッシュ（§9） |
 | 運用ガイド（`docs/operation-guide.md`） | 取得先とつなぐ手順、RADIUS クライアント、証明書、仮名の鍵のファイルの作り方と入れ替え、障害時の確かめ |
 | 認証ベクターAPI の契約（aka-mvpset の `docs/av-api-contract.md`） | 取得先との要求と応答、結果の分類（§9.3）、aka-radius の改修 R1〜R7（§16.2） |
 | D-01 aka-radius 設計仕様書 | システムの構成、コンテナ、パッケージ |
@@ -51,7 +52,8 @@
 | テナント・加入者ごとの仮名と高速再認証の切り替え | — | 何を渡すかはノード全体の設定 1 つ（`RADIUS_IDENTITY_ISSUE`。§3.1） |
 | EAP-Notification | RFC 4187 | 使わない |
 | RadSec | RFC 6614 | エッジ（radsecproxy）が受け、auth には RADIUS/UDP で届く |
-| Chargeable-User-Identity | RFC 4372 | 扱わない |
+| ローミングの連合に参加するための受け口と属性（連合の PKI で受ける RadSec、連合の Vendor-Specific、3GPP の realm の DNS） | — | 扱わない。Chargeable-User-Identity と Operator-Name は扱う（§8.8）が、作るのは aka-radius の中で閉じるものだけである（設計概要 §8.7） |
+| Chargeable-User-Identity による認可、テナントごとの既定、期間の途中での値の切り替え | RFC 4372 | しない。CUI は返すだけで、判定（§8）には使わない。回転か固定かは加入者ごとの設定だけで決まり、値が変わるのは次の認証からである（§8.8） |
 | AT_KDF の交渉 | RFC 5448 | KDF=1 だけ |
 | EAP-SIM | RFC 4186 | Identity の先頭が `1`・`3`・`5` なら拒否する |
 | EAP-AKA と EAP-AKA' の切り替え（EAP-Nak） | RFC 3748 | 方式は Identity の先頭の文字で決める（設計概要の決定事項 3）。EAP-Nak は扱わない |
@@ -65,6 +67,8 @@
 | RFC 2868 | Tunnel-Type・Tunnel-Medium-Type・Tunnel-Private-Group-Id（VLAN） |
 | RFC 3579 | EAP-Message、Message-Authenticator（Access-Request に必須）、State |
 | RFC 3748 | EAP の枠組み、EAP-Response/Identity、EAP-Success・EAP-Failure の Identifier（§4.2） |
+| RFC 4372 | Chargeable-User-Identity（Access-Request の属性を「CUI を求める印」として読み、Access-Accept に値を返す） |
+| RFC 5580 | Operator-Name（Access-Request から読み、回転の CUI の範囲に使う。位置の属性は扱わない） |
 | RFC 4187 | EAP-AKA（フル認証、ID の要求（§4.1）、仮名と再認証 ID の受け渡し（AT_ENCR_DATA）、高速再認証（§5）） |
 | RFC 5448 | EAP-AKA'（フル認証、KDF=1、高速再認証の鍵の導出（§3.3）。RFC 9048 で改められたが、使う範囲は同じ） |
 | 3GPP TS 23.003 | Identity の先頭の文字（永続 ID・仮名・再認証 ID、EAP-AKA と EAP-AKA'） |
@@ -90,6 +94,9 @@
 | 永続 ID・仮名・再認証 ID | 端末が名乗る ID の 3 つの種類（RFC 4187 §4.1.1）。永続 ID は IMSI、仮名は IMSI を隠した ID（フル認証に使う）、再認証 ID は高速再認証に使う 1 回限りの ID |
 | 鍵のファイル | 仮名の鍵（世代つき）を並べたファイル（`RADIUS_PSEUDONYM_KEYS_FILE`。§6.12）。高速再認証の文脈の鍵を包む鍵も、ここから導く |
 | 高速再認証の文脈 | 前のフル認証から残す、再認証のためのデータ（`reauth:{再認証 ID}`。鍵・カウンター・回数など。§6.13） |
+| CUI | Chargeable-User-Identity（RFC 4372）。訪問先のネットワークや AP の管理の仕組みが、IMSI を知らずに同じ利用者の利用をまとめるための値。加入者ごとに、期間ごとに変わる値（回転）か、決めた値（固定）を返す（§8.8） |
+| 範囲 | 回転の CUI の値を分ける単位。刻印のテナントと Operator-Name（RFC 5580）の組（Operator-Name がなければテナントだけ） |
+| CUI の鍵のファイル | 回転の CUI の値を作り、IMSI に戻すための鍵のファイル（`RADIUS_CUI_KEYS_FILE`。仮名の鍵のファイルとは別のファイルで、形は同じ。§8.8） |
 | ネットワーク名（anId） | EAP-AKA' の Access Network Identity。取得先への `anId` と AT_KDF_INPUT に同じ値を使う |
 
 ### 1.7 本PoC からの主な変更
@@ -109,6 +116,7 @@
 | ログの IMSI | 既定でマスクする | 既定でマスクしない（設計概要 §3.1 の 7） |
 | 仮名・再認証 ID | 受けたら永続 ID を求めてフル認証にする | 仮名を発行して読み、高速再認証を行う（設定で選ぶ。既定は渡さない。§6.12・§6.13） |
 | EAP-Success・EAP-Failure の Identifier | 直前の EAP-Response の Identifier に 1 を足した値 | 直前の EAP-Response と同じ値（RFC 3748 §4.2。§5.6） |
+| Chargeable-User-Identity | 扱わない | Access-Accept に返す（設定で選ぶ。既定は、Access-Request で求められたときだけ。§8.8） |
 
 ---
 
@@ -120,13 +128,13 @@
 
 | パッケージ | 責務 |
 |-----------|------|
-| `internal/auth` | 入口（`Main`）。設定の読み込み、登録簿・仮名の鍵のファイル・Valkey の準備、healthcheck、`SIGHUP`、遮断器の状態の報告、部品の組み立て、停止 |
-| `internal/auth/config` | 環境変数（§3.1。端末に渡す次の ID の種類 `IdentityIssue` を含む）と定数（EAP の会話の TTL、再同期の上限、停止の待ち時間、Valkey のタイムアウト） |
+| `internal/auth` | 入口（`Main`）。設定の読み込み、登録簿・仮名の鍵のファイル・CUI の鍵のファイル・Valkey の準備、healthcheck、`SIGHUP`、遮断器の状態の報告、部品の組み立て、停止 |
+| `internal/auth/config` | 環境変数（§3.1。端末に渡す次の ID の種類 `IdentityIssue` と、CUI を返す条件 `CUIPolicy` を含む）と定数（EAP の会話の TTL、再同期の上限、停止の待ち時間、Valkey のタイムアウト） |
 | `internal/auth/server` | RADIUS のハンドラー。トレースID の決定、Message-Authenticator の検証、属性の取り出し、エンジンの結果から応答を作る、Status-Server（§5） |
-| `internal/auth/radius` | RADIUS の属性の読み書きと、Access-Accept / Challenge / Reject の組み立て |
+| `internal/auth/radius` | RADIUS の属性の読み書き（Chargeable-User-Identity の有無と Operator-Name の読み取りを含む）と、Access-Accept / Challenge / Reject の組み立て |
 | `internal/auth/eap` | EAP のパケット、Identity の解析（永続 ID・仮名・再認証 ID の見分け）、ID を求める AKA-Identity の組み立て、状態機械の遷移表、誤りの定義（§6） |
 | `internal/auth/eap/aka`、`internal/auth/eap/akaprime` | EAP-AKA / EAP-AKA' の鍵の導出、Challenge の組み立て（AT_MAC の前に足す属性を受ける）と検証（go-eapaka の薄い包み） |
-| `internal/auth/engine` | 認証エンジン。Identity の処理と ID の要求、仮名の発行と読み取り、ベクターを取る前の判定、ベクターの取得、Challenge の検証、再同期、高速再認証（`reauth.go`）、受理（セッションの作成、利用の集計、文脈の保存）（§6・§8・§9） |
+| `internal/auth/engine` | 認証エンジン。Identity の処理と ID の要求、仮名の発行と読み取り、ベクターを取る前の判定、ベクターの取得、Challenge の検証、再同期、高速再認証（`reauth.go`）、受理（Chargeable-User-Identity の決定、セッションの作成、利用の集計、文脈の保存）（§6・§8・§9） |
 | `internal/auth/session` | EAP の会話の状態（`eap:{traceId}`）の読み書きと、セッションの UUID の採番 |
 | `internal/auth/store` | Valkey のクライアントと、構造体と Hash の変換 |
 | `internal/auth/source` | 取得先の登録簿、取得先のクライアント（mTLS・遮断器）、遮断器の状態の報告（§7） |
@@ -137,11 +145,12 @@ auth が使う共有のパッケージ:
 
 | パッケージ | auth での使い方 |
 |-----------|----------------|
-| `internal/radiussrv` | UDP の受け口、共有シークレットの解決、`Guard`（重複応答のキャッシュ・要求の期限・同時処理の上限）、Message-Authenticator、Proxy-State、Status-Server、刻印の読み取り（§4・§5・§8.4） |
-| `internal/subscriber` | 加入者（`sub:{imsi}`）の読み出し、ルールの評価、取得先ごとの加入者の数（§8）。加入者を書き換える Lua は、同じ Lua の中で高速再認証の文脈を消す（書くのは admin。§6.13） |
-| `internal/pseudonym` | 仮名の鍵のファイルの読み込み（世代つきの `Keyring` と、読み直しで差し替える入れ物 `Holder`）、仮名の発行（`Issue`）と読み取り（`Open`）、高速再認証の文脈の鍵を包む・開ける（`SealSecret`・`OpenSecret`）（§6.12）。acct も同じ鍵のファイルを読む（D-10） |
+| `internal/radiussrv` | UDP の受け口、共有シークレットの解決、`Guard`（重複応答のキャッシュ・要求の期限・同時処理の上限）、Message-Authenticator、Proxy-State、Status-Server、刻印の読み取り、Operator-Name の形の検査（`CleanOperatorName`）（§4・§5・§8.4・§8.8） |
+| `internal/subscriber` | 加入者（`sub:{imsi}`）の読み出し、ルールの評価、取得先ごとの加入者の数（§8）。CUI の設定（`cui_mode`・`cui_value`）も加入者と一緒に読む（§8.8）。加入者を書き換える Lua は、同じ Lua の中で高速再認証の文脈を消す（書くのは admin。§6.13） |
+| `internal/pseudonym` | 仮名の鍵のファイルの読み込み（世代つきの `Keyring` と、読み直しで差し替える入れ物 `Holder`）、仮名の発行（`Issue`）と読み取り（`Open`）、高速再認証の文脈の鍵を包む・開ける（`SealSecret`・`OpenSecret`）（§6.12）。acct も同じ鍵のファイルを読む（D-10）。鍵のファイルの形の読み取り、値の符号（鍵の印 ‖ ブロックを 22 文字にする）、IMSI の詰め方は `internal/cui` も使う |
 | `internal/reauth` | 高速再認証の文脈（`reauth:{再認証 ID}`・`reauth:imsi:{imsi}`・`reauth:index`）を置く・取り出す・消す・数える、再認証 ID の採番（§6.13）。admin も消す口と数に使う（D-13） |
-| `internal/sessions` | セッションと、IMSI・テナントの索引の作成（§9.3） |
+| `internal/cui` | CUI の鍵のファイルの読み込み（世代つきの `Keyring`、読み直しで差し替える入れ物 `Holder`、`LoadInto`）、回転の値を作る（`Rotating`）、固定の値と期間の形の検査（§8.8）。値を IMSI に戻す側（`Decode`）は、acct・admin・コマンドが使う（D-10、D-13） |
+| `internal/sessions` | セッションと、IMSI・テナントの索引の作成（§9.3）。返した CUI と Operator-Name も、あるときだけ書く |
 | `internal/usage` | 利用の集計の `auth_ok`・`reauth_ok`（§9.4） |
 | `internal/clients` | RADIUS クライアントのキーの名前（`client:`） |
 | `internal/health` | ループバックの healthcheck の口（§3.6） |
@@ -154,11 +163,12 @@ auth が使う共有のパッケージ:
 ```
 auth（Main）
   ├─ server ──> eap（Request / Result）、radius、radiussrv
-  ├─ engine ──> eap、eap/aka、eap/akaprime、session、source、subscriber、sessions、pseudonym、reauth、radiussrv（刻印の読み取り）
+  ├─ engine ──> eap、eap/aka、eap/akaprime、session、source、subscriber、sessions、pseudonym、reauth、cui、radiussrv（刻印の読み取り）
   ├─ source（登録簿・クライアント・状態の報告）
   ├─ session ──> store ──> valkey
   ├─ pseudonym（鍵のファイルの読み込みと Holder）
   ├─ reauth ──> pseudonym（文脈の鍵を包む・開ける）
+  ├─ cui（鍵のファイルの読み込みと Holder）──> pseudonym（鍵のファイルの形、値の符号、IMSI の詰め方）
   └─ radiussrv（受け口・Guard・共有シークレット）、health
 
 subscriber ──> reauth（加入者を書き換える Lua に、文脈を消す断片 DropScript を足す）
@@ -166,26 +176,27 @@ subscriber ──> reauth（加入者を書き換える Lua に、文脈を消�
 
 - ハンドラー（`server`）はエンジンをインターフェース `eap.EAPProcessor` で受ける。エンジンは取得先を `source.Fetcher`、加入者・刻印の信頼の印・セッション・利用の集計・高速再認証の文脈（`ReauthStore`）をそれぞれ小さなインターフェースで受ける（試験でメモリーの偽物に差し替えるため）。
 - 仮名の鍵（`pseudonym.Holder`）と文脈の保存先は、エンジンを作った後に `SetPseudonymKeys`・`SetReauthStore` で渡す。渡さなければ、仮名を読まず・発行せず、再認証 ID を渡さず、受けた再認証 ID はフル認証にする。
-- `internal/pseudonym` は Valkey にも EAP にも依らない（鍵のファイルと暗号だけ）。`internal/reauth` は `internal/pseudonym` と Valkey だけに依る。
-- 共有のパッケージどうしは依存しないのが決まり（E-02）だが、`internal/reauth` → `internal/pseudonym` と `internal/subscriber` → `internal/reauth` の 2 つは依存している（文脈の鍵を仮名の鍵のファイルから導くためと、加入者の書き換えと文脈の削除を 1 つの Lua にするため）。
+- CUI の鍵（`cui.Holder`）も、エンジンを作った後に `SetCUIKeys` で渡す。渡さなければ、回転の CUI を返さない（固定の CUI は返す。§8.8）。
+- `internal/pseudonym` は Valkey にも EAP にも依らない（鍵のファイルと暗号だけ）。`internal/reauth` は `internal/pseudonym` と Valkey だけに依る。`internal/cui` も Valkey と EAP に依らず、`internal/pseudonym` だけに依る。
+- 共有のパッケージどうしは依存しないのが決まり（E-02）だが、`internal/reauth` → `internal/pseudonym`、`internal/subscriber` → `internal/reauth`、`internal/cui` → `internal/pseudonym` の 3 つは依存している（文脈の鍵を仮名の鍵のファイルから導くため、加入者の書き換えと文脈の削除を 1 つの Lua にするため、CUI の鍵のファイルの形と値の符号を仮名と同じにするため）。
 
 ### 2.3 外部パッケージ
 
 | パッケージ | 用途 |
 |-----------|------|
-| `layeh.com/radius` | RADIUS の受信・解析・応答（`PacketServer`）、RFC 2865 / 2868 / 2869 と Microsoft の属性 |
+| `layeh.com/radius` | RADIUS の受信・解析・応答（`PacketServer`）、RFC 2865 / 2868 / 2869 / 4372 / 5580 と Microsoft の属性 |
 | `github.com/oyaguma3/go-eapaka`（v0.3.0） | EAP-AKA / EAP-AKA' のパケット、属性、AT_MAC（追加のデータつきを含む）、鍵の導出（フル認証と高速再認証）、AT_ENCR_DATA の暗号化と復号。仮名と高速再認証の部品は v0.3.0 から |
 | `github.com/redis/go-redis/v9` | Valkey |
 | `github.com/sony/gobreaker` | 取得先ごとの遮断器 |
 | `github.com/google/uuid` | トレースID、セッションの UUID |
 
-版は `go.mod` を正とする。取得先への HTTP は標準の `net/http`、ログは `log/slog`（JSON）。仮名の暗号（AES-256）と、文脈の鍵を包む暗号（HKDF-SHA256、AES-256-GCM）は標準ライブラリ（`crypto/aes`・`crypto/cipher`・`crypto/hkdf`）で、外部の依存は足していない。
+版は `go.mod` を正とする。取得先への HTTP は標準の `net/http`、ログは `log/slog`（JSON）。仮名の暗号（AES-256）と、文脈の鍵を包む暗号（HKDF-SHA256、AES-256-GCM）は標準ライブラリ（`crypto/aes`・`crypto/cipher`・`crypto/hkdf`）で、外部の依存は足していない。回転の CUI の暗号（HKDF-SHA256 で導いた鍵の AES-256）も標準ライブラリで、CUI と Operator-Name の属性は `layeh.com/radius` に入っているものを使う（外部の依存は足していない）。
 
 ### 2.4 イメージ
 
 - イメージは 1 つ（`aka-radius`）で、auth・acct・admin はサブコマンドを変えて別々のコンテナで動かす（`Dockerfile`）。
 - ランタイムは `gcr.io/distroless/static-debian13:nonroot`（UID 65532）。シェルも `pgrep` もないので、healthcheck はコマンド `aka-radius healthcheck` で行う（§3.6）。
-- マウントする取得先の登録簿と鍵、仮名の鍵のファイルは UID 65532 で読めるようにする（運用ガイドの 3 章・13.2）。
+- マウントする取得先の登録簿と鍵、仮名の鍵のファイル、CUI の鍵のファイルは UID 65532 で読めるようにする（登録簿と仮名の鍵のファイルは運用ガイドの 3 章・13.2）。
 
 ---
 
@@ -213,6 +224,9 @@ subscriber ──> reauth（加入者を書き換える Lua に、文脈を消�
 | `RADIUS_PSEUDONYM_MAX_AGE` | `0` | 仮名の期限（発行からの時間。0〜87600h）。既定の `0` は期限なしで、鍵で戻せる仮名は発行からの時間によらず受ける（§6.12） |
 | `RADIUS_REAUTH_MAX_COUNT` | `32` | 1 回のフル認証の後に続けて行える高速再認証の回数（1〜65535） |
 | `RADIUS_REAUTH_MAX_AGE` | `24h` | フル認証から高速再認証を受ける期限（1m〜720h） |
+| `RADIUS_CUI` | `requested` | Access-Accept に Chargeable-User-Identity を返す条件。`off`（返さない）・`requested`（Access-Request に付いていたときだけ返す）・`always`（いつも返す）。ほかの値は誤り（§8.8） |
+| `RADIUS_CUI_PERIOD` | `24h` | 回転の CUI の値が変わる間隔（2h〜744h で、1 時間の倍数。ほかは誤り）。区切りは日本時間にそろえる（§8.8） |
+| `RADIUS_CUI_KEYS_FILE` | `/etc/aka-radius/cui/keys` | CUI の鍵のファイル（§8.8）。compose はこのパスに固定し、ディレクトリ `deployments/cui/` を読み取り専用でマウントする。なくても起動する |
 
 - compose が `.env` からこれらを組み立てて渡す（D-08）。値の形が違えば、ログの `error` に理由を出して終了する。
 - `RADIUS_IDENTITY_ISSUE` の既定（`none`）、仮名の期限（`0` = 期限なし）、高速再認証の回数（`32`）と期限（`24h`）は、2026-12-06 に実機での確かめの後に決めた（設計概要 §17.1 の「仮名と高速再認証で決めたこと」の PR13・PR16・PR17。変えたのは仮名の期限だけで、前は `720h`）。`none` を既定にしたのは、前の版から入れ替えて `.env` を変えなければ今までどおり動き、鍵のファイルも要らないようにするため。
@@ -228,22 +242,33 @@ subscriber ──> reauth（加入者を書き換える Lua に、文脈を消�
 | `none` 以外 | ない・読めない | しない（`PSEUDONYM_KEYS_LOAD_ERR`） | — | — |
 
 - 再認証 ID だけの設定（`reauth`）でも鍵のファイルが要るのは、高速再認証の文脈の鍵を、鍵のファイルの鍵から導いた鍵で包むためである（§6.13）。
+- `RADIUS_CUI` もノード全体の設定である。回転の値を返すか固定の値を返すかは、ノードの設定ではなく、加入者ごとの設定（管理API で決める。D-13）で決まる。`RADIUS_CUI` と CUI の鍵のファイルの組み合わせでの動きは次のとおり（仮名の鍵と違い、鍵のファイルがなくても、置いただけで鍵が 1 行もなくても起動する）。
+
+| `RADIUS_CUI` | CUI の鍵のファイル | 起動 | 回転の加入者 | 固定の加入者 |
+|------|------|------|------|------|
+| `off` | ある・ない・鍵が 1 行もない | する | 返さない | 返さない |
+| `requested`・`always` | ある | する | 返す（`requested` は求められたときだけ） | 返す（同左） |
+| `requested`・`always` | ない。あるが、鍵が 1 行もない（空、コメントだけ） | する（`CUI_KEYS_NONE` を WARN で出す） | 返さない（Access-Accept は返す） | 返す（同上） |
+| どれでも | 形が違う・読めない | しない（`CUI_KEYS_LOAD_ERR`） | — | — |
+
+- `RADIUS_CUI` の既定（`requested`）と、回転か固定かを加入者ごとに決めることは、2026-12-30 に決めた（設計概要 §17.1 の「Chargeable-User-Identity で決めたこと」）。
 
 ### 3.2 起動の順
 
 `internal/auth/run.go` の `Main`:
 
 1. 環境変数を読む（§3.1）。誤りなら終了。
-2. JSON のロガーを作る（項目 `app` は `auth`）。起動のログに、ビルドの版・待ち受け・登録簿のパス・ネットワーク名・予備の共有シークレットの有無・刻印の Vendor-Id と Vendor-Type・要求の期限・同時処理の上限・端末に渡す次の ID の設定（`identity_issue`）・鍵のファイルのパス・仮名の期限・高速再認証の回数と期限を出す（刻印の値はエッジの設定と突き合わせるため）。予備の共有シークレットがあれば WARN を出す。
+2. JSON のロガーを作る（項目 `app` は `auth`）。起動のログに、ビルドの版・待ち受け・登録簿のパス・ネットワーク名・予備の共有シークレットの有無・刻印の Vendor-Id と Vendor-Type・要求の期限・同時処理の上限・端末に渡す次の ID の設定（`identity_issue`）・鍵のファイルのパス・仮名の期限・高速再認証の回数と期限・CUI を返す条件（`cui`）・回転の CUI の期間（`cui_period`）・CUI の鍵のファイルのパス（`cui_keys_file`）を出す（刻印の値はエッジの設定と突き合わせるため）。予備の共有シークレットがあれば WARN を出す。
 3. 取得先の登録簿を読む（§7.2）。読めない・形が違う・証明書と鍵が読めないなら `SOURCES_LOAD_ERR` で終了する。読めたら `SOURCES_LOADED`（取得先ごとの ID・名前・URL・タイムアウト・クライアント証明書の期限。鍵のパスは出さない）。取得先が 1 つもなければ WARN（すべての認証を拒否する）。
 4. 仮名の鍵のファイルを読む（§6.12）。読めたら `PSEUDONYM_KEYS_LOADED`（鍵の数と発行に使う鍵の印。鍵の値は出さない）。ファイルがなく、次の ID を渡さない設定（`none`）なら `PSEUDONYM_KEYS_NONE` を出して続ける（仮名を読まずに動く）。次の ID を渡す設定（`none` 以外）でファイルがないときと、ファイルはあるのに読めない（形が違う、鍵が 1 つもない）ときは `PSEUDONYM_KEYS_LOAD_ERR` で終了する。
-5. Valkey につなぐ（PING で確かめる）。つながらなければ `VALKEY_CONN_ERR` で終了。
-6. healthcheck の口を開く（§3.6）。開けなければ `SYS_LISTEN_ERR` で終了。
-7. 部品を組み立てる（取得先の `Service`、エンジン（仮名の鍵の入れ物と、高速再認証の文脈の保存先を渡す）、共有シークレットの解決、`Guard`、ハンドラー、サーバー）。
-8. `SIGHUP` の受け手を動かす（§3.4）。
-9. 遮断器の状態の報告を動かす（§7.7）。
-10. RADIUS の待ち受けを始める。始められない（ポートが使われているなど）なら `SYS_LISTEN_ERR` で終了する。
-11. `SIGTERM`・`SIGINT` で停止する（§3.5）。
+5. CUI の鍵のファイルを読む（§8.8）。読めたら `CUI_KEYS_LOADED`（鍵の数と値を作るのに使う鍵の印。鍵の値は出さない）。ファイルがないとき、あっても鍵が 1 行もない（空、コメントだけ）ときは、鍵なしとして `CUI_KEYS_NONE` を出して続ける（CUI を返す設定（`requested`・`always`）なら WARN、`off` なら INFO。回転の加入者に CUI を返さないだけで、認証は変わらない）。ファイルの形が違う・読めないときだけ `CUI_KEYS_LOAD_ERR` で終了する。
+6. Valkey につなぐ（PING で確かめる）。つながらなければ `VALKEY_CONN_ERR` で終了。
+7. healthcheck の口を開く（§3.6）。開けなければ `SYS_LISTEN_ERR` で終了。
+8. 部品を組み立てる（取得先の `Service`、エンジン（仮名の鍵の入れ物、高速再認証の文脈の保存先、CUI の鍵の入れ物を渡す）、共有シークレットの解決、`Guard`、ハンドラー、サーバー）。
+9. `SIGHUP` の受け手を動かす（§3.4）。
+10. 遮断器の状態の報告を動かす（§7.7）。
+11. RADIUS の待ち受けを始める。始められない（ポートが使われているなど）なら `SYS_LISTEN_ERR` で終了する。
+12. `SIGTERM`・`SIGINT` で停止する（§3.5）。
 
 - 終了したら、compose の `restart: always` が起動し直す。起動の失敗の直し方は運用ガイドの 2 章。
 
@@ -259,11 +284,12 @@ subscriber ──> reauth（加入者を書き換える Lua に、文脈を消�
 
 ### 3.4 `SIGHUP` の読み直し
 
-- `SIGHUP` で、取得先の登録簿と仮名の鍵のファイルを、この順に読み直す（`docker compose kill -s HUP auth`。admin も同じ登録簿を、acct も同じ鍵のファイルを読むので、変えたものに合わせて `auth admin` か `auth acct` に送る）。片方の読み直しが失敗しても、もう片方は読み直す。
+- `SIGHUP` で、取得先の登録簿、仮名の鍵のファイル、CUI の鍵のファイルを、この順に読み直す（`docker compose kill -s HUP auth`。同じファイルをほかのコンテナも読むので、変えたものに合わせて送る: 登録簿は `auth admin`、仮名の鍵のファイルは `auth acct`、CUI の鍵のファイルは `auth acct admin`）。どれかの読み直しが失敗しても、ほかは読み直す。
 - 登録簿の読み直しの規則は §7.2。成功すれば `SOURCES_RELOADED`、失敗すれば `SOURCES_RELOAD_ERR` で、前の登録簿のまま続ける。
 - 鍵のファイルの読み直しは、成功すれば `PSEUDONYM_KEYS_RELOADED`（鍵の数と発行に使う鍵の印）で、鍵の組をまるごと差し替える（処理中の要求は、取り出した時点の鍵の組で終わる）。失敗（形が違う、鍵が 1 つもない、次の ID を渡す設定なのにファイルがない）なら `PSEUDONYM_KEYS_LOAD_ERR` で、前の鍵のまま続ける。次の ID を渡さない設定でファイルがなくなっていたときは `PSEUDONYM_KEYS_NONE`（`keeps_previous` に、前の鍵を持ち続けているかを出す）で、このときも前に読んだ鍵は捨てない。鍵を使えなくするには、ファイルを直して読み直すか、auth を起動し直す。
 - 鍵のファイルの中身は、読み直しの前にコマンド `aka-radius pseudonym-key check` で確かめられる（§6.12）。
-- auth が `SIGHUP` で読み直すのは、この 2 つだけである（RADIUS クライアントと加入者は Valkey をパケットごとに引くので、読み直しは要らない。`RADIUS_IDENTITY_ISSUE` などの環境変数は、起動し直さないと変わらない）。
+- CUI の鍵のファイルの読み直しは、成功すれば `CUI_KEYS_RELOADED`（鍵の数と値を作るのに使う鍵の印）で、鍵の組をまるごと差し替える。失敗（形が違う、読めない）なら `CUI_KEYS_LOAD_ERR` で、前の鍵のまま続ける。ファイルがなくなっていたとき、鍵が 1 行もなくなっていたときは `CUI_KEYS_NONE`（`keeps_previous`）で、このときも前に読んだ鍵は捨てない。中身は、読み直しの前にコマンド `aka-radius cui-key check` で確かめられる（§8.8）。
+- auth が `SIGHUP` で読み直すのは、この 3 つだけである（RADIUS クライアントと加入者は Valkey をパケットごとに引くので、読み直しは要らない。加入者の CUI の設定も、受理のたびに読む。`RADIUS_IDENTITY_ISSUE`・`RADIUS_CUI`・`RADIUS_CUI_PERIOD` などの環境変数は、起動し直さないと変わらない）。
 
 ### 3.5 停止
 
@@ -281,7 +307,8 @@ subscriber ──> reauth（加入者を書き換える Lua に、文脈を消�
 - `RADIUS_LOG_MASK_IMSI` が `true` のとき、ログの IMSI を先頭 6 桁と末尾 1 桁を残してマスクする（`internal/logging.MaskIMSI`）。Identity の形（種別の 1 文字 + IMSI + realm）は `MaskUserName` で IMSI の部分だけをマスクする。
 - 既定は `false`（調査のトレーサビリティを優先する。設計概要 §3.1 の 7、運用ガイドの 9 章）。
 - マスクするとき、仮名と再認証 ID（数字だけの 16 文字・15 文字でないもの）は、`MaskUserName` が先頭 7 文字と末尾 1 文字を残してマスクする。発行のログ（`PSEUDONYM_ISSUED` の `next_pseudonym`、`REAUTH_ISSUED` の `next_reauth_id`）も同じようにマスクする（`@` より前の 23 文字なので、先頭 7 文字と末尾 1 文字が残る）。マスクする設定では、ログだけで仮名と IMSI を突き合わせることはできない（運用ガイドの 13.8）。
-- 認証ベクター（RAND・AUTN・XRES・CK・IK）、K_encr、K_aut、MK・K_re、MSK、NONCE_S、仮名の鍵、共有シークレットは、設定によらずログに出さない。
+- 返した CUI の値（`AUTH_SUCCESS`・`REAUTH_SUCCESS` の `cui`）と Operator-Name（`operator_name`）は、`RADIUS_LOG_MASK_IMSI` によらず、そのまま出す（マスクの対象は、IMSI と、端末が名乗る ID（永続 ID・仮名・再認証 ID）だけである）。
+- 認証ベクター（RAND・AUTN・XRES・CK・IK）、K_encr、K_aut、MK・K_re、MSK、NONCE_S、仮名の鍵、CUI の鍵、共有シークレットは、設定によらずログに出さない。
 
 ---
 
@@ -414,6 +441,8 @@ UDP 1812
 | Called-Station-Id | SSID を取り出してルールの評価に使う（§8.5） |
 | User-Name | 判定には使わない。EAP の Identity と違えばログに出す（`EAP_IDENTITY_MISMATCH`。§6.3）。仮名・再認証 ID で認証する端末では、AP が EAP の Identity を写すので、User-Name も仮名・再認証 ID になる |
 | Vendor-Specific（刻印） | `RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE` の値をすべて取り出す（信頼の印の確かめはエンジン。§8.4） |
+| Chargeable-User-Identity（89） | 付いているかだけを見る（値は読まない）。NAS が CUI を求める印（RFC 4372。値が NUL 1 オクテットか、前に受け取った値）として、返す条件の判定に使う（§8.8） |
+| Operator-Name（126） | 印字できる ASCII（0x21〜0x7E。空白なし）の 1〜253 オクテットならその値を、そうでなければないものとして扱う。回転の CUI の範囲と、ログ、セッションに使う（§8.8） |
 | Proxy-State | 順を保って応答に写す（§5.5） |
 | 送信元の IP | 刻印の信頼の印、セッションの `nas_ip`（エッジのトンネルの IP） |
 
@@ -426,7 +455,7 @@ UDP 1812
 | 応答 | 付ける属性 |
 |------|-----------|
 | Access-Challenge | EAP-Message（AKA-Identity・AKA-Challenge・AKA-Reauthentication のどれか。253 バイトごとに分ける）、State（トレースID）、Proxy-State、Message-Authenticator |
-| Access-Accept | EAP-Message（EAP-Success）、MS-MPPE-Recv-Key・MS-MPPE-Send-Key、Class、Tunnel-Type・Tunnel-Medium-Type・Tunnel-Private-Group-Id（ルールに VLAN があるとき）、Session-Timeout（ルールにあるとき）、Proxy-State、Message-Authenticator（§8.7） |
+| Access-Accept | EAP-Message（EAP-Success）、MS-MPPE-Recv-Key・MS-MPPE-Send-Key、Class、Tunnel-Type・Tunnel-Medium-Type・Tunnel-Private-Group-Id（ルールに VLAN があるとき）、Session-Timeout（ルールにあるとき）、Chargeable-User-Identity（返す条件に合うとき。§8.8）、Proxy-State、Message-Authenticator（§8.7） |
 | Access-Reject | EAP-Message（EAP-Failure）、Proxy-State、Message-Authenticator |
 
 - どの拒否でも EAP-Failure の Access-Reject を返す（応えずに再送を待つことはしない。設計概要 §7.2）。応えないのは、パケットそのものを受け付けないとき（共有シークレット不明、Message-Authenticator の不一致、EAP-Message なし、最初の要求が Identity でない）と、`Guard` が捨てたときだけである。
@@ -673,6 +702,7 @@ REAUTH_SENT
 | `source_id` | 取得先の ID（再同期で同じ取得先に要求する） | 判定を通ったとき、ベクターを取ったとき |
 | `tenant_id`、`rule_index` | 刻印のテナントと、採ったルールの番号 | 判定を通ったとき |
 | `vlan_id`、`session_timeout` | 採ったルールの値（0 なら Accept に付けない） | 判定を通ったとき |
+| `cui_requested`、`operator_name` | 最初の Access-Request（この会話を作った要求）に Chargeable-User-Identity が付いていたかと、その Operator-Name（なければ空）。受理のときに、最後の Access-Request に付いていない場合に使う（§8.8） | 作るとき |
 | `rand`、`autn`、`xres`、`k_aut`、`msk` | ベクターと導出した鍵（16 進）。高速再認証の会話では、`k_aut` に文脈の K_aut を入れ、`rand`・`autn`・`xres`・`msk` は使わない（MSK は応答を確かめた後に導出する） | ベクターを取ったとき（高速再認証は要求を送るとき） |
 | `resync_count` | 再同期の回数 | 再同期のとき |
 | `next_reauth_id` | この会話で端末に渡した次の再認証 ID（`@` より前）。渡していなければ空。受理のときに、この ID で文脈を置く（§6.13） | Challenge・AKA-Reauthentication を送るとき |
@@ -745,7 +775,7 @@ REAUTH_SENT
 | `PSEUDONYM_ISSUED` | INFO | 次の仮名を Challenge に載せた（IMSI、`next_pseudonym`、`key_indicator`） |
 | `PSEUDONYM_ISSUE_ERR`・`REAUTH_ISSUE_ERR` | WARN | 次の仮名・再認証 ID を作れない（渡さずに続ける）。`REAUTH_ISSUE_ERR` は、フル認証の Challenge でも高速再認証の要求でも出る |
 | `EAP_CHALLENGE_SENT`・`EAP_RESYNC_CHALLENGE` | INFO | Challenge・再同期の Challenge を送った（`source_id`） |
-| `AUTH_SUCCESS` | INFO | フル認証の Access-Accept（IMSI、`tenant_id`、`rule_index`、`nas_identifier`、`session_id`） |
+| `AUTH_SUCCESS` | INFO | フル認証の Access-Accept（IMSI、`tenant_id`、`rule_index`、`nas_identifier`、`session_id`、`cui_kind`。CUI を返したら `cui`、Operator-Name があれば `operator_name`。§8.8） |
 | `REAUTH_STARTED` | INFO | AKA-Reauthentication を送った（IMSI、`eap_type`、`identity`、`counter`、`reauth_count`） |
 | `REAUTH_SUCCESS` | INFO | 高速再認証の Access-Accept（項目は `AUTH_SUCCESS` と同じ） |
 | `REAUTH_ISSUED` | INFO | 受理のときに、渡した再認証 ID の文脈を置いた（IMSI、`next_reauth_id`、`counter`、`reauth_count`）。文脈を置かなかったとき（置けない、期限まで残りが 1 秒に満たない）は出ない |
@@ -760,6 +790,7 @@ REAUTH_SENT
 | `EAP_CTX_CREATE_ERR`・`EAP_CTX_UPDATE_ERR`・`EAP_CTX_DECODE_ERR`・`EAP_CTX_INVALID`・`EAP_BUILD_ERR` | ERROR | `eap:` の読み書き・パケットの組み立ての失敗 |
 
 - 鍵のファイルの読み込みのログ（`PSEUDONYM_KEYS_LOADED`・`PSEUDONYM_KEYS_RELOADED`・`PSEUDONYM_KEYS_NONE`・`PSEUDONYM_KEYS_LOAD_ERR`）は §6.12。
+- CUI のログ（受理のときの `CUI_SKIPPED`・`CUI_ISSUE_ERR`、CUI の鍵のファイルの読み込みの `CUI_KEYS_LOADED`・`CUI_KEYS_RELOADED`・`CUI_KEYS_NONE`・`CUI_KEYS_LOAD_ERR`）は §8.8。
 - `event_id` の一覧と項目の正は D-04。調べ方は O-05。
 
 ### 6.11 RFC の参照
@@ -982,11 +1013,12 @@ AKA-Challenge の応答を確かめた後（フル認証）と、AKA-Reauthentic
 
 | 順 | 処理 | フル認証 | 高速再認証 |
 |----|------|---------|-----------|
-| 1 | 加入者の状態をもう一度読み、`active` でなければ拒否（§8.6） | 同じ | 同じ |
-| 2 | 新しいセッションを作る（セッションの UUID を採番。§9.3） | 同じ | 同じ（前のセッションは引き継がない） |
-| 3 | 利用の集計に 1 足す（§9.4） | `auth_ok` | `reauth_ok` |
-| 4 | この会話で再認証 ID を渡していれば、その ID で文脈を置く（`REAUTH_ISSUED`） | カウンター 1、回数 0、フル認証の時刻は今 | カウンターと回数を 1 ずつ足し、フル認証の時刻は引き継ぐ |
-| 5 | `eap:` を消し、EAP-Success の Access-Accept を返す（§8.7） | `AUTH_SUCCESS` | `REAUTH_SUCCESS` |
+| 1 | 加入者をもう一度読み、状態が `active` でなければ拒否（§8.6） | 同じ | 同じ |
+| 2 | Access-Accept に返す Chargeable-User-Identity を決める（1 で読んだ加入者の CUI の設定を使う。返さないこともある。§8.8） | 同じ | 同じ |
+| 3 | 新しいセッションを作る（セッションの UUID を採番。返す CUI と Operator-Name も、あれば書く。§9.3） | 同じ | 同じ（前のセッションは引き継がない） |
+| 4 | 利用の集計に 1 足す（§9.4） | `auth_ok` | `reauth_ok` |
+| 5 | この会話で再認証 ID を渡していれば、その ID で文脈を置く（`REAUTH_ISSUED`） | カウンター 1、回数 0、フル認証の時刻は今 | カウンターと回数を 1 ずつ足し、フル認証の時刻は引き継ぐ |
+| 6 | `eap:` を消し、EAP-Success の Access-Accept を返す（§8.7） | `AUTH_SUCCESS` | `REAUTH_SUCCESS` |
 
 - 文脈を置けなくても Accept は返す（`REAUTH_STORE_ERR`。端末が渡された再認証 ID を次に名乗ると `no_context` でフル認証になる）。
 - 高速再認証でも新しいセッションと Class を作るので、Accounting は新しいセッションとして届く（D-10）。
@@ -1013,6 +1045,7 @@ AKA-Challenge の応答を確かめた後（フル認証）と、AKA-Reauthentic
 | 管理API の `DELETE /subscribers/{imsi}/reauth`、ノードの上のコマンド `aka-radius reauth clear -imsi <IMSI>` | `reauth.Store.DeleteByIMSI`（admin。D-13。コマンドは admin のコンテナで動かす。運用ガイドの 13.5） |
 
 - 加入者の書き換えと文脈の削除を同じ Lua にしたのは、止めた加入者が、手元の鍵だけで（取得先に確かめずに）再認証を通る隙間を作らないためである。流れの 2 の判定（状態を毎回読む）とあわせた二重の守りにしている。
+- 加入者の CUI の設定だけの変更（`PATCH` の `cui`）では、文脈を消さない。受理のたびに加入者を読み直すので、次の高速再認証から新しい設定の値を返す（§8.8）。
 - 逆向きの切断（CoA / Disconnect）はないので、止めた加入者のつながっている端末が切れるのは、次の再認証か Session-Timeout のときである。
 - auth の再起動、鍵のファイルの読み直しでは文脈は消えない（Valkey にあるため）。Valkey を戻すと、戻した時点の文脈に戻る（端末の持つ再認証 ID の文脈がなければ `no_context` でフル認証になる）。
 
@@ -1197,6 +1230,7 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | `state` | `active` / `inactive` / `terminated`（規則は aka-vecgen と同じ。設計概要 §6.2） |
 | `source_id` | 取得先の登録簿の ID |
 | `rules` | 認可ポリシーのルールの配列（JSON。1〜32 件） |
+| `cui_mode`、`cui_value` | CUI の設定。`cui_mode` が `fixed` で `cui_value` があれば固定（その値を返す）。項目がなければ回転（§8.8）。判定には使わない |
 
 - 加入者は管理API（aka-provisioner から）で登録・変更する（D-13）。auth は読むだけ。
 - 本PoC の形の `sub:`（鍵と SQN）は移し替えない。`state` や `source_id` のない `sub:` は、ベクターを取らずに拒否する（段階 2-3 の G2）。
@@ -1231,6 +1265,7 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 ### 8.6 Accept の前の再確認
 
 - Challenge の応答の AT_MAC・AT_RES（高速再認証では AKA-Reauthentication の応答の AT_MAC とカウンター）が正しかったら、Access-Accept の前に `sub:{imsi}` をもう一度読み、`active` でなければ拒否する（§8.2 の 1〜2 と同じログ）。判定から応答までの数秒の間に止めた場合のため（設計概要 §8.1 の 6）。フル認証と高速再認証で同じ処理である（§6.13 の「受理の共通化」）。
+- このとき読んだ加入者の CUI の設定を、返す Chargeable-User-Identity の決定に使う（§8.8）。
 - 刻印とルールはもう一度は評価しない（判定のときの値を `eap:` から使う）。
 
 ### 8.7 Access-Accept の属性
@@ -1243,11 +1278,95 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | Class | セッションの UUID（acct が Accounting でセッションを引く） |
 | Tunnel-Type・Tunnel-Medium-Type・Tunnel-Private-Group-Id | 13（VLAN）・6（IEEE 802）・ルールの `vlanId`（タグ 0）。ルールに VLAN があるときだけ |
 | Session-Timeout | ルールの `sessionTimeout`。あるときだけ |
+| Chargeable-User-Identity | 加入者の設定で決めた値（回転か固定）。返す条件に合うときだけ（§8.8） |
 | Proxy-State、Message-Authenticator | §5.5・§5.3 |
 
-- 高速再認証の Access-Accept も同じ属性である。MSK は高速再認証で導出した新しい値（§6.13）、Class は新しく作ったセッションの UUID、VLAN と Session-Timeout は高速再認証の判定で採ったルール（フル認証のときと同じ番号）の今の値になる。
+- 高速再認証の Access-Accept も同じ属性である。MSK は高速再認証で導出した新しい値（§6.13）、Class は新しく作ったセッションの UUID、VLAN と Session-Timeout は高速再認証の判定で採ったルール（フル認証のときと同じ番号）の今の値になる。Chargeable-User-Identity も、フル認証と同じ決め方で返す（§8.8）。
 - 次の仮名と再認証 ID は EAP の中（AT_ENCR_DATA）で渡す。RADIUS の属性には載せない（User-Name も返さない）。EAP-Key-Name は付けない（§1.4）。
 - Session-Timeout を、高速再認証の期限（`RADIUS_REAUTH_MAX_AGE`）や回数に合わせて自動で決めることはしない。端末が認証し直す間隔は、ルールの `sessionTimeout` と AP・端末の動きで決まる。
+
+### 8.8 Chargeable-User-Identity（`internal/cui`）
+
+Access-Accept に Chargeable-User-Identity（RFC 4372。以下 CUI）を返す。あわせて Access-Request の Operator-Name（RFC 5580）を読む。値の形の細部、さかのぼれる期間、入れなかったものは設計概要 §8.7 にあり、ここには auth の動きを書く。
+
+**読み取り**（ハンドラー。§5.4）
+
+| 読むもの | 内容 |
+|---------|------|
+| CUI を求める印 | Access-Request に Chargeable-User-Identity の属性が付いているか。値（NUL 1 オクテットか、前に受け取った値）は読まない |
+| Operator-Name | 印字できる ASCII（空白なし）の 1〜253 オクテットのものだけ。そうでなければ、ないものとして扱う |
+
+- 1 回の認証は複数の Access-Request でできているので、最初の Access-Request の印と Operator-Name を `eap:` の `cui_requested`・`operator_name` に残す（§6.6）。受理のときは、最後の Access-Request（受理する要求）と合わせて見る。
+  - 印は、最初か最後のどちらかに付いていれば「求められた」とする。
+  - Operator-Name は、最後の要求の値を使い、付いていなければ最初の要求の値を使う。
+- 高速再認証の会話でも同じである（最初の要求は、再認証 ID の EAP-Response/Identity を運ぶ Access-Request）。
+
+**返す条件**（`RADIUS_CUI`。`engine.chargeableUserIdentity`）
+
+| 値 | 動き |
+|----|------|
+| `off` | 返さない |
+| `requested`（既定） | 求められたときだけ返す |
+| `always` | 求められていなくても返す |
+
+- 判定（§8.2）を通って受理する認証にだけ返す。Access-Challenge・Access-Reject には付けない。
+- CUI は返すだけで、判定には使わない（§1.4）。
+
+**値の決め方**（受理のときに読み直した加入者の設定で決まる。§8.6）
+
+| 加入者の設定 | 返す値 | CUI の鍵 | ログの `cui_kind` |
+|-------------|--------|---------|------------------|
+| 回転（`rotate`。既定。設定のない加入者もこれ） | CUI の鍵で作る 23 文字（先頭は `~`）。IMSI・範囲・期間から決まり、乱数を含まない | 要る | `rotate` |
+| 固定（`fixed`） | 管理API で決めた値（1〜64 文字。英数字と `.` `_` `-` `@`）をそのまま | 要らない | `fixed` |
+| （返さなかった） | — | — | `none` |
+
+- **範囲**: 回転の値は、判定で読んだ刻印のテナント（`eap:` の `tenant_id`）と Operator-Name の組ごとに、別の値になる（Operator-Name がなければテナントだけ）。テナントを範囲に入れるので、あるテナントの AP がほかの相手の Operator-Name を名乗っても、その相手に返している値は得られない。
+- **期間**: 回転の値は、受理の時刻を含む期間で決まる。長さは `RADIUS_CUI_PERIOD`、区切りは日本時間にそろえる（24 時間なら日本時間の 0 時）。同じ加入者・同じ範囲・同じ期間なら、何度認証しても同じ値になる。値が変わるのは区切りの後の次の認証からで、区切りの時刻に認証をし直させることはしない。
+- 固定の値は、範囲によらない（Operator-Name が付いていても同じ値を返す）。返す相手は、その加入者のルールに合ったテナントの AP だけである（認証が通るのがこの場合だけなので）。
+- 加入者の設定の変更（管理API の `PATCH`。D-13）は、次の受理から効く。受理のたびに加入者を読むので、auth に知らせる必要はない。高速再認証の文脈は消えない（§6.13）。
+- 高速再認証の Access-Accept にも、同じ決め方で返す（受理の処理 `engine.accept` が、フル認証と共通である。§6.13）。
+
+**返さないとき**（どの場合も Access-Accept は返す。CUI のために認証を落とすことはない）
+
+| 場合 | ログ |
+|------|------|
+| 設定が `off`。`requested` で、求められていない | 出さない（`AUTH_SUCCESS`・`REAUTH_SUCCESS` の `cui_kind` が `none`） |
+| 回転の加入者で、CUI の鍵を読んでいない | `CUI_SKIPPED`（DEBUG。`reason` は `no_key`）。鍵がないことは起動のときに WARN で出しているので、認証ごとには DEBUG にとどめる |
+| 回転の値を作れない | `CUI_ISSUE_ERR`（ERROR） |
+
+**返した値の記録**
+
+- ログ `AUTH_SUCCESS`・`REAUTH_SUCCESS` に、`cui_kind` と、返した値 `cui` を出す（§6.10）。
+- セッション `sess:{uuid}` に、返した値を `cui` として書く（§9.3）。管理API のセッションの一覧に出る（D-13）。
+- Operator-Name は、CUI を返さなかったときも、付いていればログ（`operator_name`）とセッション（`operator_name`）に残す。
+- NAS は、受け取った CUI を Accounting に付ける。acct は、その値から IMSI を決めるのに使う（D-10）。
+
+**CUI の鍵のファイル**（`RADIUS_CUI_KEYS_FILE`。compose は `deployments/cui/keys`）
+
+| 項目 | 内容 |
+|------|------|
+| 形 | 仮名の鍵のファイルと同じ（§6.12）。1 行に 1 つ、`<鍵の印 0〜15>=<64 桁の 16 進>`。最後の行の鍵で値を作り、ほかの行の鍵は値を戻すだけに使う |
+| 使う鍵 | ファイルの鍵そのものではなく、そこから HKDF-SHA256 で導いた鍵（仮名の鍵と同じファイルを置かれても、仮名と CUI が同じ鍵にならない） |
+| 読む時 | 起動のとき（§3.2）と `SIGHUP`（§3.4）。読み直しは鍵の組をまるごと差し替える |
+| ないとき | ファイルがなくても、鍵が 1 行もなくても（空、コメントだけ。置いただけのファイル）、鍵なしとして起動する。回転の加入者に CUI を返さず、固定の加入者には返す（§3.1 の表）。起動しないのは、形が違う・読めないときだけ |
+| 置き方 | ディレクトリ `deployments/cui/` を auth・acct・admin に読み取り専用でマウントする（D-08）。中身は git で管理しない |
+
+- auth は値を作るだけで、戻さない。値から加入者を引くのは、acct（Accounting の IMSI。D-10）、admin（管理API の `GET /cui/lookup`。D-13）、ノードの上のコマンド `aka-radius cui decode` である。
+- 鍵を足す（最後の行に新しい鍵を書いて `SIGHUP`）と、その時から回転の値が全部変わる。前の鍵の行を残している間は、前の値も戻せる。
+- 鍵の行はコマンド `aka-radius cui-key gen -indicator <鍵の印>` で作る（鍵そのものなので、画面に出さずにファイルに直接足す）。ファイルの検査は `aka-radius cui-key check`（鍵の数と、値を作るのに使う鍵の印を出す。鍵の値は出さない）。
+- 鍵のファイルは Valkey のバックアップに入らないので、別に保管する。失うと、それまでの回転の値は戻せなくなる（固定の値には影響しない。新しい鍵で始めれば、CUI は返し続けられる。設計概要 §8.7）。
+
+**ログ**
+
+| `event_id` | レベル | 内容 |
+|-----------|--------|------|
+| `CUI_KEYS_LOADED`・`CUI_KEYS_RELOADED` | INFO | CUI の鍵のファイルを読んだ・読み直した（`cui_keys_file`、`count`、`issuing_indicator`） |
+| `CUI_KEYS_NONE` | WARN / INFO | CUI の鍵がない（鍵のファイルがないか、鍵が 1 行もない）。CUI を返す設定（`requested`・`always`）で、前に読んだ鍵もなければ WARN、そうでなければ INFO（`keeps_previous`） |
+| `CUI_KEYS_LOAD_ERR` | ERROR | CUI の鍵のファイルの形が違う・読めない（起動のときは終了、読み直しは前の鍵のまま） |
+| `CUI_SKIPPED` | DEBUG | CUI の鍵がないので、回転の値を返さなかった（`trace_id`、`reason`） |
+| `CUI_ISSUE_ERR` | ERROR | 回転の値を作れない（返さずに Accept は返す。`trace_id`） |
+
+`event_id` と項目の正は D-04。
 
 ---
 
@@ -1282,11 +1401,12 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | `stat:sources` | String（JSON） | なし | 書く |
 
 - 仮名は Valkey に置かない（対応表を持たない。§6.12）。仮名の鍵は鍵のファイルにあり、Valkey には入れない。
+- 回転の CUI も対応表を持たず、CUI の鍵は鍵のファイルにある（§8.8）。auth が CUI のために触るのは、`sub:{imsi}` の `cui_mode`・`cui_value`（読む）と、`sess:{uuid}` の `cui`・`operator_name`（作るときに書く）だけである。固定の値から加入者を引く索引（`cui:fixed:{値}`）は、加入者を書き換える Lua（admin）が保ち、auth は触らない。
 
 ### 9.3 セッションの作成
 
 - Accept のときに、セッションの UUID を採番し、`internal/sessions` の `Create` で次を 1 つのトランザクション（MULTI）で書く（設計概要 §10.1）。
-  - `sess:{uuid}` に `imsi`・`tenant_id`・`nas_ip`（送信元。エッジのトンネルの IP）・`nas_identifier`・`start_time`・`last_update` を書き、期限を 24 時間後にする。
+  - `sess:{uuid}` に `imsi`・`tenant_id`・`nas_ip`（送信元。エッジのトンネルの IP）・`nas_identifier`・`start_time`・`last_update` を書き、期限を 24 時間後にする。Access-Accept で返す CUI（`cui`）と、Access-Request の Operator-Name（`operator_name`）は、あるときだけ書く（§8.8）。
   - `idx:sess:imsi:{imsi}` と `idx:sess:tenant:{tenantId}` に、スコアを期限の時刻（Unix 秒）にして足す。
 - Calling-Station-Id・Accounting の累計などは acct が Accounting で書き足す（D-10）。期限の延長、Stop での削除、期限切れの索引の掃除も acct が行う。
 - セッションを作れなければ、Accept を返さずに拒否する（`SESSION_CREATE_ERR`）。Class で引けないセッションを NAS に渡さないため。
@@ -1366,3 +1486,4 @@ engine ── Fetch（IMSI、取得先の ID、方式、anId、再同期、ト�
 | r25 | 2026-10-23 | PoC セット（eapaka-pocset）の pocset-v1.0.1（Go 1.27.3 への更新。crypto/x509 の CVE-2026-111943（GO-2026-6809）の修正）の反映: Dockerfile 方針のビルドのイメージを実ファイルに同期（§2.6.1 の Dockerfile の例と §2.6.2 のベースイメージ選定の表を `golang:1.27.2-bookworm` → `golang:1.27.3-bookworm`（Go 1.27.3）に） |
 | r26 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: aka-radius のサブコマンド auth の設計に書き直した（コードを正にし、コードの写しを削った。4817 行 → 約 900 行）。§2 を 1 つのモジュールのパッケージ（`internal/auth/...` と共有の `internal/radiussrv`・`subscriber`・`sessions`・`usage` など）に、§3 を環境変数 `RADIUS_`・起動の順・`SIGHUP`・ループバックの healthcheck に、§4 を共通の受け口（goroutine への受け渡し、重複応答のキャッシュ・要求の期限・同時処理の上限（Guard）、パニックの回復、停止の順）に改めた。§6 に、本PoC の D-03 の状態機械（状態・遷移・振り分け）をコードに合わせて取り込み（§6.5）、IMSI を EAP の Identity から取ること、再同期を 1 回までにしたこと、EAP-AKA' の CK'・IK' を取得先から受けることを書いた。§7 を vector-gateway 連携から取得先のクライアントに作り直した（本PoC の D-12 の登録簿・mTLS・起動の検証・HTTP の状態の扱いを取り込み、契約 §6・§9.3・R1〜R7 との対応、取得先ごとの遮断器と `stat:sources` の報告、`VECTOR_*`、トレースID、`sources check`）。§8 をベクターを取る前の判定（有無 → 状態 → 刻印 → ルール、Accept の前に状態をもう一度）に作り直した。§9 にセッションと索引の作成、利用の集計の `auth_ok` を書いた。§10（Go 実装定義）と、各節のコードの写し（main.go、構造体、Dockerfile など）を削った |
 | r27 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §1.2・§1.5・§1.6・§1.7 に仮名と高速再認証を足し、§1.4 の対象外から「仮名による認証」「高速再認証」を外して、入れないもの（公開鍵で暗号化された永続 ID は見分けて拒否、AT_RESULT_IND、EAP-Key-Name、EAP-Nak、方式をまたぐ高速再認証、テナント・加入者ごとの切り替え）を書いた。§2 に `internal/pseudonym`・`internal/reauth` と依存の向き、go-eapaka v0.3.0 を足した。§3.1 に `RADIUS_IDENTITY_ISSUE`・`RADIUS_PSEUDONYM_KEYS_FILE`・`RADIUS_PSEUDONYM_MAX_AGE`・`RADIUS_REAUTH_MAX_COUNT`・`RADIUS_REAUTH_MAX_AGE` と、設定と鍵のファイルの組み合わせの表を、§3.2 の起動の順に鍵のファイルの読み込みを、§3.4 に `SIGHUP` での鍵のファイルの読み直しを、§3.7 に仮名・再認証 ID のマスクを足した。§5.6 の EAP の Identifier を直した（EAP-Request は直前の EAP-Response に 1 を足した値、EAP-Success・EAP-Failure は直前の EAP-Response と同じ値。RFC 3748 §4.2。r26 までは、どれも 1 を足した値と書いていた）。§6.3 の Identity の表を今の扱い（読める仮名はフル認証、再認証 ID は高速再認証、先頭が NUL は拒否）に直し、§6.4「フル認証への誘導」を「ID の要求（AKA-Identity）」に書き直した（AT_FULLAUTH_ID_REQ と AT_PERMANENT_ID_REQ、求める順、拒否の条件）。§6.5 の状態機械に `REAUTH_SENT` と ID の要求の 2 回目を足し、`NEW` を `stage` に書かないことに直した。§6.6 の `eap:` の項目を今の項目に、§6.7・§6.8 に Challenge の AT_IV・AT_ENCR_DATA（次の仮名と再認証 ID）と K_encr を、§6.9 に再同期の後の Challenge での作り直しを、§6.10 に `PSEUDONYM_*`・`REAUTH_*`・`EAP_FULLAUTH_ID_REQUESTED`・`EAP_PERMANENT_ID_REQUESTED`・`EAP_IDENTITY_ENCRYPTED` を、§6.11 に RFC の節を足した。§6.12「仮名」（形、発行、読み取り、鍵のファイルと世代、期限）と §6.13「高速再認証」（再認証 ID、文脈と鍵の包み方、流れ、フル認証へ落とす条件と `reason`、応答の検証、カウンター、鍵の導出、受理の共通化、上限と期限、文脈を消すきっかけ）を新しく作った。§8（判定は仮名・高速再認証でも同じ、Access-Accept の属性）と §9（高速再認証でも新しいセッション、`auth_ok` はフル認証だけで高速再認証は `reauth_ok`、`reauth:` のキー）を直した。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR13〜PR17）を反映した: §3.1 と §6.12 の仮名の期限の既定を `0`（期限なし）に、§6.4 に実機での端末の動きと `EAP_CLIENT_ERROR` の項目（`requested`・`nas_identifier`・`error_code`・`identity`）、§6.6 に `asked_identity`・`asked_imsi`、§6.10・§6.12 に `PSEUDONYM_UNREADABLE` の `expired` のときの項目、§6.12 の鍵の入れ替え、既定の注記。2026-12-08: §6.3 に realm のない仮名と再認証 ID の扱い（設計概要 §17.1 の W1） |
+| r28 | 2026-12-30 | Chargeable-User-Identity（CUI）を足した（設計概要 §8.7、§17.1 の「Chargeable-User-Identity で決めたこと」）: §1.4 の対象外から「Chargeable-User-Identity」を外し、入れないもの（ローミングの連合の受け口と属性、CUI による認可、テナントごとの既定、期間の途中での値の切り替え）を書いた。§1.2・§1.3・§1.5（RFC 4372・RFC 5580）・§1.6・§1.7 に CUI と Operator-Name を足した。§2 に `internal/cui` と依存の向き（`internal/cui` → `internal/pseudonym`）を足した。§3.1 に `RADIUS_CUI`・`RADIUS_CUI_PERIOD`・`RADIUS_CUI_KEYS_FILE` と、設定と CUI の鍵のファイルの組み合わせの表を、§3.2 の起動の順に CUI の鍵のファイルの読み込み（ファイルがなくても、鍵が 1 行もなくても起動する）を、§3.4 に `SIGHUP` での読み直しを、§3.7 に `cui`・`operator_name` をマスクしないことを足した。§5.4 に Access-Request から読む属性（Chargeable-User-Identity の有無、Operator-Name）を、§5.6・§8.7 に Access-Accept の Chargeable-User-Identity を、§6.6 に `eap:` の `cui_requested`・`operator_name` を、§6.10 に `AUTH_SUCCESS`・`REAUTH_SUCCESS` の `cui_kind`・`cui`・`operator_name` を足した。§6.13 の「受理の共通化」に CUI を決める手順を足し、CUI の設定だけの変更では高速再認証の文脈を消さないことを書いた。§8.3・§8.6 に加入者の CUI の設定を足した。§8.8「Chargeable-User-Identity」（読み取り、返す条件、値の決め方（回転と固定、範囲、期間）、返さないとき、返した値の記録、CUI の鍵のファイル、ログ）を新しく作った。§9.2・§9.3 に、セッションの `cui`・`operator_name` と、auth が CUI のために触るキーを足した |

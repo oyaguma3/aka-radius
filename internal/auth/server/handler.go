@@ -127,6 +127,8 @@ func (h *Handler) handleAccessRequest(w radius.ResponseWriter, r *radius.Request
 		State:         state,
 		EAPMessage:    eapMessage,
 		Stamps:        radiussrv.VendorAttributes(r.Packet, h.stampVendorID, h.stampVendorType),
+		CUIRequested:  radiuspkg.HasChargeableUserIdentity(r.Packet),
+		OperatorName:  radiuspkg.GetOperatorName(r.Packet),
 	}
 
 	// EAPエンジン処理（エンジンは内部エラーをログに記録してRejectに変換するため、常に結果を返す）。
@@ -142,6 +144,7 @@ func (h *Handler) handleAccessRequest(w radius.ResponseWriter, r *radius.Request
 			SessionID:      result.SessionID,
 			VlanID:         result.VlanID,
 			SessionTimeout: result.SessionTimeout,
+			CUI:            result.CUI,
 			ProxyStates:    proxyStates,
 		})
 		if err := w.Write(resp); err != nil {

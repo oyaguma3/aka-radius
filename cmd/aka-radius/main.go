@@ -1,6 +1,6 @@
 // Command aka-radius は EAP-AKA / EAP-AKA' の RADIUS サーバー。
 // サーバーのサブコマンドごとに別々のコンテナで動かす（同じイメージ。MVP の設計概要 §4）。
-// 運用のコマンド（client・sources・admin-cert・fingerprint・healthcheck）は、動いているコンテナの中で使う（§12）。
+// 運用のコマンド（client・sources・pseudonym-key・reauth・cui-key・cui・admin-cert・fingerprint・healthcheck）は、動いているコンテナの中で使う（§12）。
 package main
 
 import (
@@ -33,6 +33,8 @@ var commands = map[string]func(ctx context.Context, args []string) error{
 	"sources":       sourcesCommand,
 	"pseudonym-key": pseudonymKeyCommand,
 	"reauth":        reauthCommand,
+	"cui-key":       cuiKeyCommand,
+	"cui":           cuiCommand,
 	"admin-cert":    adminCertCommand,
 	"fingerprint":   fingerprintCommand,
 	"healthcheck":   healthcheckCommand,
@@ -50,6 +52,8 @@ const usage = `使い方: aka-radius <サブコマンド> [引数]
   sources check                   取得先の登録簿の検査と、各取得先への接続の確かめ（auth のコンテナで）
   pseudonym-key gen|check         仮名の鍵のファイルに足す 1 行の作成と、鍵のファイルの検査（auth のコンテナで）
   reauth clear                    加入者の高速再認証の文脈を消す（次の認証はフル認証になる）
+  cui-key gen|check               CUI の鍵のファイルに足す 1 行の作成と、鍵のファイルの検査（auth のコンテナで）
+  cui decode                      Chargeable-User-Identity の値から加入者を引く（監査ログに残す。admin のコンテナで）
   admin-cert [create]             管理API のサーバー証明書の表示と、自己署名の証明書の作成
   fingerprint                     標準入力の証明書（PEM）の SHA-256 フィンガープリント
   healthcheck                     このコンテナのサーバーの healthcheck（compose の healthcheck が使う）

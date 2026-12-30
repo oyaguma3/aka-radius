@@ -25,6 +25,9 @@ type Config struct {
 	// PseudonymKeysFile は仮名の鍵のファイル（RADIUS_PSEUDONYM_KEYS_FILE、既定 /etc/aka-radius/pseudonym/keys。auth と同じファイル）。
 	// User-Name が仮名の Accounting の IMSI を決めるのに使う。なければ仮名を読まない
 	PseudonymKeysFile string
+	// CUIKeysFile は CUI の鍵のファイル（RADIUS_CUI_KEYS_FILE、既定 /etc/aka-radius/cui/keys。auth と同じファイル）。
+	// 回転の Chargeable-User-Identity から Accounting の IMSI を決めるのに使う。なければ読まない
+	CUIKeysFile string
 }
 
 // Load は環境変数から設定を読み込む
@@ -47,6 +50,7 @@ func Load() (*Config, error) {
 		ListenAddr:     envconf.String("RADIUS_ACCT_LISTEN_ADDR", ":1813"),
 
 		PseudonymKeysFile: envconf.String("RADIUS_PSEUDONYM_KEYS_FILE", "/etc/aka-radius/pseudonym/keys"),
+		CUIKeysFile:       envconf.String("RADIUS_CUI_KEYS_FILE", "/etc/aka-radius/cui/keys"),
 		Guard:             guard,
 		StampVendorID:     vendorID,
 		StampVendorType:   vendorType,

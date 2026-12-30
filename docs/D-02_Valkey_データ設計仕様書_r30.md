@@ -1,7 +1,7 @@
-# D-02 Valkey データ設計仕様書 (r29)
+# D-02 Valkey データ設計仕様書 (r30)
 
 - 対象: aka-radius が Valkey に置くデータ（キー、型、期限、項目、だれが書き・読むか、原子性）。
-- 正: コード（下の表の「コード」の列）と設計概要 `docs/design-overview.md` §6（高速再認証の文脈は §8.6）。本書はその要約で、食い違えばコードを正とする。
+- 正: コード（下の表の「コード」の列）と設計概要 `docs/design-overview.md` §6（高速再認証の文脈は §8.6、Chargeable-User-Identity（CUI）は §8.7）。本書はその要約で、食い違えばコードを正とする。
 - 関連: D-01 設計仕様書、D-09 Auth Server 詳細設計書（EAP の会話と判定）、D-10 Acct Server 詳細設計書（Accounting と利用の集計）、D-13 管理API 詳細設計書、運用ガイド `docs/operation-guide.md` の 10 章（バックアップと戻し）。
 
 ## 1. 全体方針
@@ -12,19 +12,20 @@
 | 認証 | `requirepass`（`.env` の `VALKEY_PASSWORD`。空なら compose が起動を断る） |
 | 永続化 | AOF（`appendonly yes`、`appendfsync everysec`）。バックアップはスナップショットを取るスクリプト（運用ガイドの 10 章） |
 | メモリー | `maxmemory 1gb`、`maxmemory-policy noeviction`（あふれたら書き込みが誤りになる。黙って消さない）。見積もりは §5 |
-| 構成 | 単一ノード。登録・変更・削除と Accounting と高速再認証の文脈の Lua は、スクリプトの中でキーを組み立てる（取得先ごとの数、利用の集計、索引、再認証 ID から引く文脈）ので、クラスターでは動かない |
-| 置かないもの | 鍵（Ki・OPc）と SQN（取得先が持つ）、取得先の登録簿と証明書（ファイル。D-09）、管理クライアントのピン（ファイル）、CK・IK（auth のメモリーの中だけで使い、Valkey には書かない）、仮名と IMSI の対応表（持たない。仮名は鍵で IMSI に戻す。§2 の注記）、仮名の鍵（ファイル） |
+| 構成 | 単一ノード。登録・変更・削除と Accounting と高速再認証の文脈の Lua は、スクリプトの中でキーを組み立てる（取得先ごとの数、固定の CUI の値の索引、利用の集計、索引、再認証 ID から引く文脈）ので、クラスターでは動かない |
+| 置かないもの | 鍵（Ki・OPc）と SQN（取得先が持つ）、取得先の登録簿と証明書（ファイル。D-09）、管理クライアントのピン（ファイル）、CK・IK（auth のメモリーの中だけで使い、Valkey には書かない）、仮名と IMSI の対応表（持たない。仮名は鍵で IMSI に戻す。§2 の注記）、仮名の鍵（ファイル）、回転の CUI の値と、その値と IMSI の対応表（持たない。回転の値は鍵で作り、鍵で IMSI に戻す。§3.6）、CUI の鍵（ファイル） |
 | 時刻の形 | 加入者と RADIUS クライアントの日時は RFC 3339（UTC、秒まで）。セッションと Accounting の時刻は Unix 秒。利用の集計の日は日本時間の `yyyymmdd` |
 
-本PoC（eapaka-radius-server-poc）からの主な変更: 鍵と SQN の入った `sub:` と `policy:` を、状態・取得先・ルールを持つ `sub:` 1 つに置き換えた。加入者と RADIUS クライアントに索引（`subs`・`clients`）を足し、`SCAN` による一覧をやめた。セッションの索引を期限つきの Sorted Set にした。利用の集計・取得先ごとの数・遮断器の状態の報告・セッションの数を足した。監査ログの Stream を `audit` に改めた。仮名と高速再認証（2026-12）で、高速再認証の文脈（`reauth:`）を足した。
+本PoC（eapaka-radius-server-poc）からの主な変更: 鍵と SQN の入った `sub:` と `policy:` を、状態・取得先・ルールを持つ `sub:` 1 つに置き換えた。加入者と RADIUS クライアントに索引（`subs`・`clients`）を足し、`SCAN` による一覧をやめた。セッションの索引を期限つきの Sorted Set にした。利用の集計・取得先ごとの数・遮断器の状態の報告・セッションの数を足した。監査ログの Stream を `audit` に改めた。仮名と高速再認証（2026-12）で、高速再認証の文脈（`reauth:`）を足した。Chargeable-User-Identity（2026-12）で、加入者の CUI の設定（`sub:` の `cui_mode`・`cui_value`）と、固定の値の索引（`cui:fixed:`）を足した。
 
 ## 2. キーの一覧
 
 | キー | 型 | 期限 | 書く | 読む | コード |
 |---|---|---|---|---|---|
-| `sub:{imsi}` | Hash | なし | admin（管理API） | auth、admin | `internal/subscriber` |
+| `sub:{imsi}` | Hash | なし | admin（管理API） | auth、admin、acct（Accounting の固定の CUI を確かめるときだけ） | `internal/subscriber` |
 | `subs` | Sorted Set | なし | admin | admin | 同上 |
 | `cnt:src:{sourceId}` | String（整数） | なし | admin | auth（登録簿の読み直し）、admin | 同上 |
+| `cui:fixed:{値}` | Set | なし | admin（加入者の変更・削除の Lua） | acct（Accounting の固定の CUI から IMSI を決める）、admin（`GET /cui/lookup`）、コマンド `cui decode` | 同上 |
 | `client:{ip}` | Hash | なし | コマンド `client` | auth、acct（パケットごと）、admin | `internal/clients`、`internal/radiussrv` |
 | `clients` | Set | なし | コマンド `client` | admin、コマンド | `internal/clients` |
 | `eap:{traceId}` | Hash | 60 秒（書くたびに延ばす） | auth | auth | `internal/auth/session` |
@@ -44,12 +45,13 @@
 - 「admin」は管理API、「コマンド」は `aka-radius client …` などの運用のコマンド（admin のコンテナで動かす。運用ガイドの 4 章）。
 - 管理API の口と、どのキーを読むかの対応は D-13 にある。
 - 仮名のためのキーはない。仮名は IMSI を鍵のファイルの鍵で暗号化したもので、「仮名 → IMSI」の対応表を Valkey にもメモリーにも持たない（設計概要 §8.5、`internal/pseudonym`）。auth と acct は、受けた仮名を鍵で IMSI に戻す。Valkey を戻しても空にしても、発行済みの仮名は読める。鍵のファイルを失うと、発行済みの仮名はすべて読めなくなる。
+- 回転の CUI のためのキーもない。回転の値は、IMSI・期間・範囲（刻印のテナントと Operator-Name の組）を CUI の鍵のファイルの鍵で暗号化したもので、認証のたびに auth が計算し、「値 → IMSI」の対応表を Valkey にもメモリーにも持たない（設計概要 §8.7、`internal/cui`）。acct と admin は、受けた値を鍵で IMSI に戻す。Valkey に置くのは、加入者ごとの設定（§3.1 の `cui_mode`・`cui_value`）と、固定の値の索引（§3.6）、その認証で返した値の控え（§4.2 の `sess:` の `cui`）だけである。
 
 ## 3. 永続のデータ
 
 ### 3.1 加入者 `sub:{imsi}`
 
-IMSI（15 桁の数字）ごとに、状態・取得先・認可ポリシーのルールを持つ。テナントへの所属は持たない（aka-ossbss の台帳にある）。
+IMSI（15 桁の数字）ごとに、状態・取得先・認可ポリシーのルールと、CUI の設定を持つ。テナントへの所属は持たない（aka-ossbss の台帳にある）。
 
 | 項目 | 形 | 内容 |
 |---|---|---|
@@ -57,10 +59,14 @@ IMSI（15 桁の数字）ごとに、状態・取得先・認可ポリシーの�
 | `state_changed_at` | RFC 3339 | 状態を変えた日時（登録のときは登録の日時） |
 | `source_id` | 文字列 | 認証ベクターの取得先の ID（取得先の登録簿の `id`。必須） |
 | `rules` | JSON の配列 | 認可ポリシーのルール（1〜32 件。§3.2） |
+| `cui_mode` | `fixed`（あるときだけ） | CUI を固定の値で返す加入者にだけある。項目がなければ回転（`rotate`。既定） |
+| `cui_value` | 文字列（あるときだけ） | 固定の値（1〜64 文字。英数字と `.` `_` `-` `@`）。`cui_mode` と組で書き、組で消す |
 | `created_at`、`updated_at` | RFC 3339 | 登録と最後の変更の日時 |
 
 - `state` か `source_id` のない `sub:`（本PoC の形のデータ）は、形の誤りとして扱う。auth はベクターを取らずに拒否し（`AUTH_SUBSCRIBER_INVALID`）、管理API は 500 を返す（段階 2-3 の G2。移し替えはしない）。
-- 値の範囲（IMSI 15 桁、ルールの件数、NAS-Identifier・SSID の長さ、VLAN、Session-Timeout）は管理API で確かめてから書く（D-13、OpenAPI）。
+- 値の範囲（IMSI 15 桁、ルールの件数、NAS-Identifier・SSID の長さ、VLAN、Session-Timeout、CUI の固定の値の文字と長さ）は管理API で確かめてから書く（D-13、OpenAPI）。
+- CUI の設定（設計概要 §8.7）は、回転（`rotate`）か固定（`fixed`）のどちらか。回転の加入者には `cui_mode`・`cui_value` の項目がない（CUI を足す前に登録した加入者も、項目がないので回転として読む。移し替えは要らない）。`cui_mode` が `fixed` でも `cui_value` が空なら、回転として読む。登録（`POST /subscribers`）では書かず（回転で始まる）、変更（`PATCH` の `cui`）で書く。回転に戻すと 2 つの項目を消す。
+- 回転の値そのものは `sub:` に持たない（鍵で計算する。§2 の注記）。auth は、Access-Accept の前に状態を確かめ直すときに読んだ `sub:` の設定で、返す値を決める（高速再認証でも同じ）。そのため、設定の変更は次の認証から効く。
 
 ### 3.2 ルール（`rules` の要素）
 
@@ -84,14 +90,16 @@ IMSI（15 桁の数字）ごとに、状態・取得先・認可ポリシーの�
 | 操作 | Lua の中ですること | 断る条件 |
 |---|---|---|
 | 登録 | `sub:` を書き、`subs` に足し、`cnt:src:{sourceId}` を 1 増やす | すでにいる |
-| 変更（取得先・ルール） | 取得先が変われば、前の数を 1 減らし新しい数を 1 増やす。`updated_at` を書く。その IMSI の高速再認証の文脈を消す | いない、`terminated` |
+| 変更（取得先・ルール・CUI の設定） | 取得先が変われば、前の数を 1 減らし新しい数を 1 増やす。CUI の設定を変えるなら、固定の値の索引を付け替える（下）。`updated_at` を書く。取得先かルールを変えるなら、その IMSI の高速再認証の文脈を消す（CUI の設定だけの変更では消さない） | いない、`terminated` |
 | 状態の変更 | `state`・`state_changed_at`・`updated_at` を書き、高速再認証の文脈を消す（同じ状態なら何もせず、文脈も消さない） | いない、`terminated` から（戻しは reinstate だけ） |
 | 戻し（reinstate） | `terminated` を `inactive` にする。高速再認証の文脈を消す | いない、`terminated` でない |
-| 削除 | `sub:` を消し、`subs` から外し、数を 1 減らす。高速再認証の文脈を消す | いない、`active` |
+| 削除 | `sub:` を消し、`subs` から外し、数を 1 減らす。固定の CUI の加入者なら、その値の索引（`cui:fixed:{値}`）から IMSI を外す。高速再認証の文脈を消す | いない、`active` |
 
 - 取得先が登録簿にあるかは、Lua の前に admin が確かめる（登録簿はファイルで、Valkey にない）。
 - 削除してもセッションと利用の集計は消さない（期限で消える）。
 - 高速再認証の文脈（§4.6）は、加入者を書き換えるのと同じ Lua の中で消す（`reauth:imsi:{imsi}` から今の再認証 ID を引き、`reauth:{再認証 ID}`・`reauth:imsi:{imsi}` を消し、`reauth:index` から外す）。止めた・ルールや取得先を変えた加入者が、手元の鍵だけで再認証できないようにするため（設計概要 §8.6）。変更（取得先・ルール）は、値が前と同じでも消す。登録では消さない（文脈がない）。
+- CUI の設定だけの変更（`PATCH` に `cui` だけ）では、文脈を消さない。CUI は認証の可否に関わらず、auth が Access-Accept の前に加入者を読み直して値を決めるので、次の認証が高速再認証でも新しい設定の値を返せるため（設計概要 §8.7）。同じ変更に取得先かルールも入っていれば、文脈を消す。
+- CUI の設定の変更では、同じ Lua の中で、前の設定が固定ならその値の索引から IMSI を外し（`SREM`）、新しい設定が固定なら `cui_mode`・`cui_value` を書いて新しい値の索引に IMSI を足す（`SADD`）。新しい設定が回転なら 2 つの項目を消す（`HDEL`）。加入者と索引を一度に書き換えるので、索引が加入者の設定とずれない。状態の変更と戻しは、CUI の設定と索引に触れない（止めた・`terminated` の加入者も、削除するまで索引に残る）。
 
 ### 3.4 RADIUS クライアント `client:{ip}` と索引 `clients`
 
@@ -119,12 +127,38 @@ RADIUS クライアントは MVP ではエッジ（のトンネルの IP）だ�
 | `operator` | 操作者（管理API は `X-Operator-Id`、コマンドは `-operator`） |
 | `mgmt_client` | 管理クライアントの識別名（コマンドは `cli`） |
 | `action` | 操作（例 `subscriber.create`） |
-| `target` | 対象（IMSI、RADIUS クライアントの IP など） |
+| `target` | 対象（IMSI、RADIUS クライアントの IP など。コマンド `cui decode` は、調べた CUI の値） |
 | `detail` | 変更の内容（JSON の文字列） |
 | `trace_id` | トレースID |
 
 - 管理API の `GET /audit-logs` は `XREVRANGE` で新しい順に返す。
 - Stream に書けなくても操作は成功のまま（`AUDIT_WRITE_ERR`）。コマンドは Valkey に届かないときもファイルには書く。
+
+### 3.6 固定の CUI の値の索引 `cui:fixed:{値}`
+
+固定の CUI の値から、その値を持つ加入者を引くための索引（設計概要 §8.7）。キーの `{値}` は固定の値そのもの（1〜64 文字。英数字と `.` `_` `-` `@`）、メンバーは IMSI の Set。
+
+| 項目 | 内容 |
+|---|---|
+| 書く | admin だけ。加入者の変更と削除の Lua（§3.3）の中で、`sub:` と一度に書き換える。ほかから直接は書かない |
+| 読む | admin の `GET /cui/lookup` とコマンド `cui decode`（値から加入者を引く。100 件まで。テナントでは絞らない）、acct（Accounting に付いた固定の CUI から IMSI を決める。刻印のテナントで絞る。D-10） |
+| 期限 | なし。最後のメンバーを外すと、Valkey がキーを消す |
+
+読み方（`internal/subscriber/store.go` の `fixedCUI`。どの読み手も同じ）:
+
+1. `SCARD` で索引のメンバーの数を取る。0 なら「いない」。
+2. 1,000 件までなら `SMEMBERS` で全部を読み、IMSI の辞書順に並べる。それより多ければ `SSCAN` で一部だけを読む（順は決まらない）。
+3. 読んだ IMSI ごとに、加入者の今の設定を `HMGET sub:{imsi} cui_mode cui_value rules` で読み（パイプラインでまとめて）、**`cui_mode` が `fixed` で `cui_value` がその値の加入者だけを残す**。そうでない IMSI（加入者がいない、設定が変わっている）は返さず、数（`total`）からも引く。索引は書き換えない。
+4. テナントで絞る読み方（acct の `FixedCUIForTenant`）では、さらに、ルール（`rules`）にそのテナントを持つ加入者だけを残す。
+5. 残った IMSI を上限の件数で切って返す。`total` は残った加入者の数。
+
+- 同じ値を複数の加入者に付けられる（1 人が複数の端末を持つ場合）ので、Set にしている。値は一意でなくてよく、テナントをまたいで同じ値になることも断らない。索引はテナントを持たない（テナントは、読むときに加入者のルールで絞るか、呼び出し側が台帳で絞る）。
+- 手順 3 の確かめは、索引に残った IMSI を返さないためにある。ふだんは、加入者の変更・削除の Lua が索引を `sub:` と一度に書き換えるので、ずれない。ずれるのは、索引を知らない前の版の aka-radius に戻している間に加入者を消した・設定を消した場合など（前の版の Lua は索引に触れない）。残ったメンバーは害がない（返さない）が、消えもしない。
+- acct は、信頼する刻印のある Accounting でだけ固定の値を使う。その値を持ち、ルールに刻印のテナントを持つ加入者が 1 人だけ（手順 4 の後の `total` が 1）のときに、その IMSI を使う。いない・2 人以上なら CUI からは IMSI を決めない。同じ値をほかのテナントの加入者が持っていても、数に入らない（回転の値と同じく、その Accounting の刻印のテナントの中でだけ使う。設計概要 §8.7）。
+- 管理API の `GET /cui/lookup` とコマンド `cui decode` は、テナントで絞らずに、今その値を持つ加入者を返す（どのテナントの加入者かは、台帳を持つ aka-ossbss が絞る）。
+- 索引にあるのは「今その値を持つ加入者」だけである。値を付け替えた・回転に戻した・削除した加入者は、その Lua の中で前の値の索引から外れる。前の値は監査ログ（`subscriber.update` の `cui` の前後の値、`subscriber.delete` の内容。D-04 §7）で調べる。
+- 回転の値（`~` で始まる 23 文字）の索引はない（鍵で戻す。§2 の注記）。`~` は固定の値に使えない文字なので、形だけで固定の値と見分けられる。
+- Valkey をバックアップから戻すと、`sub:` の設定と索引は同じ時点の中身に一緒に戻る（写しの後の CUI の設定の変更は、ルールの変更と同じく戻る。運用ガイド 14.8）。Valkey に `sub:` を直接書いた加入者は索引にないので、値から引けない（管理API で設定し直す）。
 
 ## 4. 一時のデータ
 
@@ -144,6 +178,7 @@ EAP の会話（Access-Request の往復）の間、状態とベクターから�
 | `source_id` | ベクターを取った取得先（再同期で同じ取得先に要求する） |
 | `tenant_id`、`rule_index` | ベクターを取る前の判定で使った刻印のテナントと、採ったルールの番号 |
 | `vlan_id`、`session_timeout` | 採ったルールの値（Access-Accept に付ける。0 なら付けない） |
+| `cui_requested`、`operator_name` | 会話の最初の Access-Request に Chargeable-User-Identity の属性が付いていたか（`1` / `0`。値は問わない。NAS が CUI を求める印）と、その Operator-Name（印字できる ASCII で空白のない 1〜253 オクテットのものだけ。なければ・形が違えば空）。会話の状態を作るとき（フル認証の最初の要求、ID を求める最初の要求、高速再認証の開始）に書き、後からは書き換えない。Access-Accept を返すときに、最後の Access-Request に印や Operator-Name が付いていなければ、この値を使う（設計概要 §8.7） |
 | `rand`、`autn`、`xres` | 取得先から受けた値（16 進） |
 | `k_aut`、`msk` | 導いた K_aut と MSK（16 進）。CK・IK（CK'・IK'）は書かない。高速再認証では `k_aut` は文脈の K_aut で、`msk` は空（MSK は応答を確かめた後に導き、そのまま Access-Accept に載せる） |
 | `next_reauth_id` | 端末に渡した次の再認証 ID の `@` より前（渡していなければ空）。認証が成功したら、この ID で文脈を置く（§4.6） |
@@ -168,11 +203,14 @@ Access-Accept のときに auth が作り、Class 属性に UUID を入れる。
 | `last_update` | Accept、Start・Interim | 最後に更新した時刻 |
 | `calling_station_id`、`client_ip`、`acct_id` | Start・Interim | Calling-Station-Id、Framed-IP-Address、Acct-Session-Id |
 | `seconds`、`input_octets`、`output_octets` | Start・Interim | Accounting の最後の累計（Gigawords を含む。表示用） |
+| `cui` | Accept（返したときだけ） | Access-Accept で返した CUI の値（回転の値か固定の値）。返さなかった認証のセッションには項目がない |
+| `operator_name` | Accept（あったときだけ） | Access-Request の Operator-Name。なければ項目がない |
 
 - 期限は 24 時間で、Start・Interim のたびに延ばす。
 - 索引 `idx:sess:imsi:{imsi}`・`idx:sess:tenant:{tenantId}` のメンバーはセッションの UUID、スコアはセッションの期限の時刻（Unix 秒）。auth の作成は `MULTI` で `sess:` と両方の索引を書き、acct の更新・削除は §4.3 の Lua の中で索引も直す。
 - 期限を過ぎた索引のメンバーは、管理API が読むとき（`ZREMRANGEBYSCORE`）と、acct の起動のときと 1 時間ごとの掃除で消す。掃除はテナントの索引のメンバーを数えて `stat:sessions`（`count`、`counted_at`）に書く（`/status` の `sessionCount`）。メンバーがなくなった索引は Valkey が消す。
 - Class のセッションが消えていて（Access-Accept を経ないつなぎ直し、期限切れ、auth の作成の失敗）、Start・Interim で IMSI が分かれば、acct が §4.3 の Lua の中でセッションを作り直す（`imsi`・`tenant_id` は Accounting で決めた値、索引も書く。段階 6-5）。Class がない・IMSI が分からない・Stop のときは作らない（利用の集計だけを行う。D-10）。
+- `cui`・`operator_name` は、その認証で何を返したかの控えで、管理API の `GET /sessions` に出す（`cui`・`operatorName`。設計概要 §8.7 の「どこまでさかのぼれるか」）。auth が作成の `MULTI` の中で書き、acct の更新は触れない（Start・Interim で延ばしても残る）。acct が作り直したセッションには、この 2 つの項目がない（Access-Accept を経ていないので、返した値が分からない）。
 - 本PoC の `idx:user:{imsi}`（期限も掃除もない Set）はなくした。
 
 ### 4.3 Accounting の重複の判定 `acct:seen:…`
@@ -188,7 +226,7 @@ Access-Accept のときに auth が作り、Class 属性に UUID を入れる。
 1 つの Accounting-Request につき 1 つの Lua（`internal/acct/store/record.go` の `accountScript`）で、次をまとめて原子的に行う（段階 2-4 の J2）。
 
 1. `last` と今回の種類で重複と順序の誤りを判定する（Start の重複、Stop の後の Stop、同じ累計の Interim は重複）。
-2. Class のセッションがあれば、その IMSI とテナントを読む。IMSI はセッション → `acct:seen` → User-Name の順、テナントは信頼する刻印 → `acct:seen` → セッション → `0` の順に決める。User-Name の IMSI は、acct が Lua を呼ぶ前に決めて渡す（永続 ID の形ならその IMSI、仮名なら鍵のファイルの鍵で戻した IMSI。再認証 ID などは読めないので空。D-10）。
+2. Class のセッションがあれば、その IMSI とテナントを読む。IMSI はセッション → `acct:seen` → 要求の属性から決めた IMSI（Chargeable-User-Identity → User-Name）の順、テナントは信頼する刻印 → `acct:seen` → セッション → `0` の順に決める。要求の属性からの IMSI は、acct が Lua を呼ぶ前に決めて、1 つの値として渡す。CUI が付いていれば先に見る（回転の値は CUI の鍵で戻し、範囲が合うものだけ。固定の値は、信頼する刻印があり、その値を持ってルールに刻印のテナントを持つ加入者が 1 人だけのとき。§3.6）。CUI から決まらなければ User-Name を見る（永続 ID の形ならその IMSI、仮名なら鍵のファイルの鍵で戻した IMSI。再認証 ID などは読めないので空）。細部は D-10。
 3. 今回の累計から前回の累計を引いて増分を出す（減っていれば今回の値をそのまま増分にする）。
 4. 重複でなく、IMSI と日が決まれば、利用の集計（§4.4）に足し込み、索引に足す。
 5. `acct:seen` の累計・種類・IMSI・テナントを書き、期限を 24 時間に戻す。
@@ -281,6 +319,7 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | データ | 件数の目安 | 見込み |
 |---|---|---|
 | `sub:` と `subs` | 20 万件（ルール数件） | 約 100 MB |
+| `cui:fixed:` | CUI を固定にした加入者の数（同じ値の加入者は 1 つのキーにまとまる）。回転の加入者の分はない | 未計測。1 件あたり 100〜200 バイトほどの見込み（キーの名前に値（64 文字まで）が入り、メンバーは IMSI 1 つ）。加入者 20 万をすべて固定にしても数十 MB |
 | `usage:` と索引 | 1 日に使った IMSI の数 × 8 日（多くて 160 万件） | 数百 MB（約 250 バイト/件） |
 | `sess:` と索引 | 20,000 件 | 約 10〜20 MB |
 | `acct:seen:` | 24 時間に始まったセッションの数 | 数十 MB |
@@ -289,16 +328,17 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | `audit` | 10,000 件 | 数 MB |
 
 - 高速再認証の文脈の分は、手元の検証環境で測った（2026-12-07。aka-mvpset の概要 §20.7）。実物の文脈 1 件は、Hash が 676 バイト（EAP-AKA）・753 バイト（EAP-AKA'）、IMSI から引く String が 80 バイト、索引が 1 要素あたり約 77 バイト。実物と同じ形の文脈 20 万件で、`used_memory` が 168 MiB 増えた（スナップショットは 68 MiB）。包んだ鍵の項目（`keys`）が Valkey の `hash-max-listpack-value`（64）より長く、Hash が小さい作り（listpack）にならないので、項目の長さからの机上の概算（100〜140 MB）より大きい。VPS の規模の試験（段階 6。高速再認証を足す前）の実測に足すと、加入者 20 万とセッション約 27 万件があるときで約 400 MiB になる。再認証 ID を渡す設定にするときは、`used_memory` を確かめてからにする。
+- CUI の分は小さい。回転（既定）の加入者は Valkey に何も足さない（値は鍵で計算する）。固定にした加入者だけ、`sub:` に 2 つの項目（値の長さ＋数十バイト）と、索引の 1 件が増える。セッションは、CUI を返した認証の分だけ `cui`（回転は 23 文字、固定は 64 文字まで）と、Operator-Name があればその値が増える。どれも測っていない（机上の見込み）。
 - 合計で 1 GB（`maxmemory`）に収まる見込み。`noeviction` なので、あふれると書き込みが誤りになり、auth は拒否、acct は Accounting-Response を返さない（D-06）。`INFO memory` の `used_memory` を監視する。
 
 ## 6. コンテナごとの使い方
 
 | コンテナ | 主な操作 |
 |---|---|
-| auth | `client:` の `HGET`（共有シークレットと刻印の印）、`sub:` の `HGETALL`（判定と Accept の前の再確認）、`eap:` の読み書き、Accept で `sess:`・索引・`usage:` を書く、再認証 ID で始まった認証で `reauth:` を取り出す、次の再認証 ID を渡した認証の Accept で `reauth:` を置く、`stat:sources` を書く、登録簿の読み直しで `cnt:src:` を読む |
-| acct | `client:` の `HGET`、Accounting ごとに `accountScript`（`acct:seen:`・`sess:`・索引・`usage:`）、1 時間ごとに索引の掃除と `stat:sessions`。User-Name の仮名は鍵のファイルで IMSI に戻すので、そのために Valkey は引かない。`reauth:` は使わない |
-| admin | 加入者の Lua（その中で `reauth:` を消す）と読み出し、`sess:`・索引・`usage:`・`clients`・`client:`・`stat:sources`・`stat:sessions`・`cnt:src:` の読み出し、`reauth:` を消す口、`reauth:index` の掃除と数、`audit` の読み書き。admin は鍵のファイルを読まない（文脈の鍵は開けない） |
-| コマンド | `client` が `client:`・`clients` の Lua と `audit`。`admin-cert create` が `audit` |
+| auth | `client:` の `HGET`（共有シークレットと刻印の印）、`sub:` の `HGETALL`（判定と Accept の前の再確認。再確認で読んだ CUI の設定で、返す値を決める）、`eap:` の読み書き、Accept で `sess:`・索引・`usage:` を書く、再認証 ID で始まった認証で `reauth:` を取り出す、次の再認証 ID を渡した認証の Accept で `reauth:` を置く、`stat:sources` を書く、登録簿の読み直しで `cnt:src:` を読む |
+| acct | `client:` の `HGET`、Accounting ごとに `accountScript`（`acct:seen:`・`sess:`・索引・`usage:`）、1 時間ごとに索引の掃除と `stat:sessions`。User-Name の仮名と回転の CUI は鍵のファイルで IMSI に戻すので、そのために Valkey は引かない。信頼する刻印のある Accounting に固定の形の CUI が付いていたときだけ、`cui:fixed:` の `SCARD`・`SMEMBERS` と、そのメンバーの `sub:` の `HMGET`（今の設定とルールの確かめ。§3.6）を引く（Lua の外。読めなければその CUI を使わずに続ける。D-06）。`reauth:` は使わない |
+| admin | 加入者の Lua（その中で `reauth:` を消し、`cui:fixed:` を付け替える）と読み出し、`cui:fixed:` の読み出し（`GET /cui/lookup`）、`sess:`・索引・`usage:`・`clients`・`client:`・`stat:sources`・`stat:sessions`・`cnt:src:` の読み出し、`reauth:` を消す口、`reauth:index` の掃除と数、`audit` の読み書き。admin は仮名の鍵のファイルを読まない（文脈の鍵は開けない）。CUI の鍵のファイルは読む（加入者の今の回転の値を計算し、回転の値を IMSI に戻すため。Valkey には書かない） |
+| コマンド | `client` が `client:`・`clients` の Lua と `audit`。`admin-cert create` が `audit`。`reauth clear` が `reauth:` と `audit`。`cui decode` が `cui:fixed:` とそのメンバーの `sub:`（固定の値）か、`sub:`（回転の値を戻した IMSI の加入者）の読み出しと `audit`。`cui-key` は Valkey を使わない |
 
 - 接続はプロセスごとの go-redis の接続プール（auth・acct は接続 3 秒・コマンド 2 秒のタイムアウト、プール 10）。Valkey に届かないときの動きは D-06。
 
@@ -335,3 +375,4 @@ auth のプロセスの中にある取得先ごとの遮断器の状態を、adm
 | r27 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: MVP の作りに合わせて全面的に書き直した。キーの一覧を設計概要 §6.1 とコードに合わせ（`sub:` を状態・取得先・ルールに、`policy:`・`idx:user:`・`idx:client:`・`seq:client`・`audit:prov` をなくし、`subs`・`cnt:src:`・`clients`・`idx:sess:imsi:`・`idx:sess:tenant:`・`stat:sessions`・`stat:sources`・`usage:`・`usage:idx:`・`audit` を足した）、キーごとに書く・読むコンテナと原子性（Lua・MULTI）を書いた。`acct:seen:` を NAS ごとの Hash（前回の累計を持つ）に、`eap:` に取得先・テナント・ルール・Identity の項目を、`sess:` にテナントと累計を足した。Valkey の `maxmemory` を 1 GB にし、メモリーの見積もりを書いた。Go の構造体の写しと、Admin TUI・Provisioning API・Vector Gateway のアクセスの流れを削った |
 | r28 | 2026-11-18 | MVP セットの段階 6-5 の Accounting のセッションの作り直し（aka-mvpset の確認事項 C6-4。受入試験の予行で、PMKSA のキャッシュのつなぎ直しのように Access-Accept を経ない Accounting が `ACCT_SESSION_NOT_FOUND`（WARN）を出し続けたため）の反映: §4.2 にセッションの作り直し（Start・Interim で、Class のセッションがなく IMSI が分かるとき。`imsi`・`tenant_id`・`start_time` の書く時）、§4.3 の手順 6 |
 | r29 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6、§17.1 の「仮名と高速再認証で決めたこと」）の反映: §2 のキーの一覧に `reauth:{再認証 ID}`・`reauth:imsi:{imsi}`・`reauth:index` を足し、仮名は Valkey に持たない（対応表なし）ことを書いた。§4.6 を新設（文脈の項目、鍵の包み方、期限、置く・取り出す・消すの Lua）。§3.3 の加入者の Lua に、変更・状態の変更・戻し・削除で文脈を消すことを足した。§4.1 の `eap:` に `fullauth_id_requested`・`next_reauth_id`・`k_encr`・`reauth_key`・`counter`・`nonce_s`・`reauth_count`・`full_auth_at` と状態 `REAUTH_SENT` を足し、`imsi`・`identity` の説明を改めた。§4.4 の利用の集計に `reauth_ok` を足し、`auth_ok` はフル認証だけとした。§4.3 に User-Name の仮名を鍵で戻すこと、§5 のメモリーの見積もりに文脈の分（未計測の概算）、§1・§6 に関わる記述を足した。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR15・PR16・PR17）を反映した: §4.1 の `eap:{traceId}` に `asked_identity`・`asked_imsi`（`EAP_CLIENT_ERROR` のログ用）を足し、§4.6 の既定の注記を決めた形に 2026-12-09: §5 の高速再認証の文脈のメモリーを、机上の概算から実測（20 万件で 168 MiB。aka-mvpset の概要 §20.7）に改めた（版は上げていない） |
+| r30 | 2026-12-30 | Chargeable-User-Identity（CUI）を足した（設計概要 §8.7）: §3.1 の `sub:{imsi}` に `cui_mode`・`cui_value`（固定にした加入者だけ。回転の加入者は項目なし）、§3.3 の加入者の Lua（変更で固定の値の索引を付け替える、CUI の設定だけの変更では高速再認証の文脈を消さない、削除で索引から外す）、§3.6 を新設（固定の値の索引 `cui:fixed:{値}`。Set、メンバーは IMSI。読むときに加入者の今の設定で確かめ、索引に残った IMSI は返さない。acct は刻印のテナントで絞る）。§2 のキーの一覧に `cui:fixed:{値}` を足し、回転の値は Valkey に持たない（鍵で計算し、鍵で戻す）ことを書いた。§4.1 の `eap:{traceId}` に `cui_requested`・`operator_name`、§4.2 の `sess:{uuid}` に `cui`・`operator_name`（あるときだけ）、§4.3 の IMSI の決め方（セッション → `acct:seen` → CUI → User-Name）、§5 のメモリーの見積もり（固定の値の索引は固定にした加入者の分だけ。未計測）、§1・§3.5・§6 に関わる記述を足した |

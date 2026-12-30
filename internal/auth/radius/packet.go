@@ -3,9 +3,12 @@ package radius
 import (
 	"net"
 
+	"github.com/oyaguma3/aka-radius/internal/radiussrv"
 	"layeh.com/radius"
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2869"
+	"layeh.com/radius/rfc4372"
+	"layeh.com/radius/rfc5580"
 )
 
 // maxEAPMessageAttrLen はEAP-Message属性1つあたりの最大バイト数（RFC 3579）
@@ -108,4 +111,16 @@ func GetUserName(p *radius.Packet) (string, bool) {
 		return "", false
 	}
 	return val, true
+}
+
+// HasChargeableUserIdentity は、Chargeable-User-Identity（RFC 4372）が付いているかを返す。
+// NAS は CUI を求めるときに、値が NUL 1 オクテット（または前に受け取った値）の CUI を Access-Request に付ける。値は問わない。
+func HasChargeableUserIdentity(p *radius.Packet) bool {
+	_, err := rfc4372.ChargeableUserIdentity_Lookup(p)
+	return err == nil
+}
+
+// GetOperatorName は Operator-Name（RFC 5580）を返す。なければ、または印字できる ASCII（1〜253 オクテット）でなければ空を返す。
+func GetOperatorName(p *radius.Packet) string {
+	return radiussrv.CleanOperatorName(rfc5580.OperatorName_Get(p))
 }

@@ -57,11 +57,19 @@ services:
       # 高速再認証の回数の上限と、フル認証からの期限（MVP の設計概要 §8.6）
       RADIUS_REAUTH_MAX_COUNT: ${RADIUS_REAUTH_MAX_COUNT:-32}
       RADIUS_REAUTH_MAX_AGE: ${RADIUS_REAUTH_MAX_AGE:-24h}
+      # Access-Accept に Chargeable-User-Identity（CUI）を返す条件（off・requested・always）と、回転の値の期間、CUI の鍵のファイル
+      # （MVP の設計概要 §8.7）。回転か固定かは加入者ごとの設定。鍵のファイルは SIGHUP で読み直す。
+      # 鍵のファイルがなくても起動する（回転の加入者に CUI を返さない。固定の加入者には返す）
+      RADIUS_CUI: ${RADIUS_CUI:-requested}
+      RADIUS_CUI_PERIOD: ${RADIUS_CUI_PERIOD:-24h}
+      RADIUS_CUI_KEYS_FILE: /etc/aka-radius/cui/keys
     volumes:
       # 取得先の登録簿（sources.json）と、取得先ごとのクライアント証明書・鍵・サーバーの CA（中身は .gitignore 対象）
       - ./sources:/etc/aka-radius/sources:ro
       # 仮名の鍵のファイル（pseudonym/keys。中身は .gitignore 対象。Valkey のバックアップとは別に保管する）
       - ./pseudonym:/etc/aka-radius/pseudonym:ro
+      # CUI の鍵のファイル（cui/keys。中身は .gitignore 対象。Valkey のバックアップとは別に保管する）
+      - ./cui:/etc/aka-radius/cui:ro
     depends_on:
       valkey:
         condition: service_healthy
@@ -97,8 +105,11 @@ services:
       RADIUS_STAMP_VENDOR_TYPE: ${RADIUS_STAMP_VENDOR_TYPE:-1}
       # 仮名の鍵のファイル（auth と同じ。User-Name が仮名の Accounting の IMSI を決める。SIGHUP で読み直す）
       RADIUS_PSEUDONYM_KEYS_FILE: /etc/aka-radius/pseudonym/keys
+      # CUI の鍵のファイル（auth と同じ。回転の CUI から Accounting の IMSI を決める。SIGHUP で読み直す）
+      RADIUS_CUI_KEYS_FILE: /etc/aka-radius/cui/keys
     volumes:
       - ./pseudonym:/etc/aka-radius/pseudonym:ro
+      - ./cui:/etc/aka-radius/cui:ro
     depends_on:
       valkey:
         condition: service_healthy
@@ -152,7 +163,11 @@ services:
       # /status に出すテナントの刻印の Vendor-Id と Vendor-Type（auth と同じ値にする）
       RADIUS_STAMP_VENDOR_ID: ${RADIUS_STAMP_VENDOR_ID:-32473}
       RADIUS_STAMP_VENDOR_TYPE: ${RADIUS_STAMP_VENDOR_TYPE:-1}
+      # CUI の鍵のファイルと回転の値の期間（auth と同じ）。加入者の今の回転の値を出し、値から加入者を引く。SIGHUP で読み直す
+      RADIUS_CUI_KEYS_FILE: /etc/aka-radius/cui/keys
+      RADIUS_CUI_PERIOD: ${RADIUS_CUI_PERIOD:-24h}
     volumes:
+      - ./cui:/etc/aka-radius/cui:ro
       # サーバー証明書（server.pem / server.key）。SAN に DNS:aka-radius-admin を入れる。SIGHUP で読み直す
       - ./certs/admin:/certs:ro
       - ./sources:/etc/aka-radius/sources:ro

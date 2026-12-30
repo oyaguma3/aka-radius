@@ -45,7 +45,8 @@ type Record struct {
 	OutOctets uint64
 	// StampTenant は信頼する送信元の刻印のテナント（なければ 0）
 	StampTenant int64
-	// UserNameIMSI は User-Name の永続 ID の IMSI（なければ空）
+	// UserNameIMSI は、要求の属性から決めた IMSI（Chargeable-User-Identity を戻した IMSI、なければ User-Name の永続 ID か
+	// 仮名を戻した IMSI。なければ空）。Class のセッションと前回の記録に IMSI があれば、そちらを使う
 	UserNameIMSI string
 	// Day は足し込む日（yyyymmdd。空なら集計に足し込まない）
 	Day string

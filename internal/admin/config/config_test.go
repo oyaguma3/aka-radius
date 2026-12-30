@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 // setRequired は必須の環境変数を設定する。
@@ -35,6 +36,9 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if cfg.HealthAddr != "127.0.0.1:9090" {
 		t.Errorf("HealthAddr = %q", cfg.HealthAddr)
+	}
+	if cfg.CUIKeysFile != "/etc/aka-radius/cui/keys" || cfg.CUIPeriod != 24*time.Hour {
+		t.Errorf("CUI defaults = %q %v", cfg.CUIKeysFile, cfg.CUIPeriod)
 	}
 	if host, _ := os.Hostname(); cfg.NodeName != host {
 		t.Errorf("NodeName = %q, want hostname %q", cfg.NodeName, host)
@@ -78,6 +82,8 @@ func TestLoad_Errors(t *testing.T) {
 		{"too long retention", map[string]string{"RADIUS_AUDIT_RETENTION_DAYS": "3651"}},
 		{"bad health addr", map[string]string{"RADIUS_HEALTH_ADDR": "9090"}},
 		{"empty valkey password", map[string]string{"RADIUS_VALKEY_PASSWORD": ""}},
+		{"short CUI period", map[string]string{"RADIUS_CUI_PERIOD": "1h"}},
+		{"CUI period not in whole hours", map[string]string{"RADIUS_CUI_PERIOD": "150m"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

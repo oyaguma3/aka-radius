@@ -1,10 +1,10 @@
-# D-10 Acct Server詳細設計書 (r21)
+# D-10 Acct Server詳細設計書 (r22)
 
 ## 1. 概要
 
 ### 1.1 目的
 
-本書は、aka-radius の RADIUS Accounting サーバー（サブコマンド `aka-radius acct`。以下 acct）の設計を定義する。決定事項と段階の記録は設計概要（`docs/design-overview.md`）の §9・§10 にあり、本書はその作りを詳しく書く。正はコード（`internal/acct` と、共通のパッケージ `internal/radiussrv`・`internal/sessions`・`internal/usage`・`internal/pseudonym`）である。
+本書は、aka-radius の RADIUS Accounting サーバー（サブコマンド `aka-radius acct`。以下 acct）の設計を定義する。決定事項と段階の記録は設計概要（`docs/design-overview.md`）の §9・§10 にあり、本書はその作りを詳しく書く。正はコード（`internal/acct` と、共通のパッケージ `internal/radiussrv`・`internal/sessions`・`internal/usage`・`internal/pseudonym`・`internal/cui`）である。
 
 ### 1.2 範囲
 
@@ -13,7 +13,7 @@
 | 受信と応答 | UDP 1813、共有シークレットの解決、Request Authenticator の検証、属性の取り出し、Accounting-Response（Proxy-State を返す）、Status-Server |
 | 受け口の守り | 重複した要求への応答の再送（重複応答のキャッシュ）、要求の期限、同時に処理する上限（auth と共通の `radiussrv.Guard`） |
 | Accounting の記録 | 重複と順序の判定、前回の累計からの増分、利用の集計への足し込み、セッションと索引の更新を 1 つの Lua で行う（§5） |
-| テナントと IMSI | テナントの刻印（VSA）による判定、セッションと重複の判定のキーとの突き合わせ、User-Name の永続 ID と仮名からの IMSI（仮名は鍵で戻す。§5.5） |
+| テナントと IMSI | テナントの刻印（VSA）による判定、セッションと重複の判定のキーとの突き合わせ、Chargeable-User-Identity からの IMSI（回転の値は鍵で戻し、固定の値は索引から引く。どちらも刻印のテナントの中でだけ使う）、User-Name の永続 ID と仮名からの IMSI（仮名は鍵で戻す）（§5.5） |
 | 定期の処理 | セッションの索引の掃除とセッションの数え上げ（1 時間ごと。§6） |
 | NAS の起動と停止 | Accounting-On / Off（ログだけ） |
 
@@ -21,14 +21,14 @@
 
 | 文書 | 参照する内容 |
 |---|---|
-| 設計概要 `docs/design-overview.md` | §6.1（キー）、§8.3（刻印）、§8.5（仮名）、§8.6（高速再認証）、§9（重複応答のキャッシュ）、§10（Accounting と利用の集計）、§17.1 の「段階 2-4 で決めたこと」（J1〜J12）と「仮名と高速再認証で決めたこと」（PR8） |
+| 設計概要 `docs/design-overview.md` | §6.1（キー）、§8.3（刻印）、§8.5（仮名）、§8.6（高速再認証）、§8.7（Chargeable-User-Identity）、§9（重複応答のキャッシュ）、§10（Accounting と利用の集計）、§17.1 の「段階 2-4 で決めたこと」（J1〜J12）、「仮名と高速再認証で決めたこと」（PR8）、「Chargeable-User-Identity で決めたこと」（CX9） |
 | 運用ガイド `docs/operation-guide.md` | 6.3（Accounting と利用の集計）、9 章（ログ）、12 章（障害時の確かめ）、13 章（仮名と高速再認証。鍵のファイルと読み直し） |
 | D-01 aka-radius 設計仕様書 | 全体の構成 |
 | D-02 Valkey データ設計仕様書 | `acct:seen:`・`sess:`・`idx:sess:`・`usage:`・`stat:sessions` の形 |
 | D-04 ログ仕様設計書 | event_id とログの項目 |
 | D-06 エラーハンドリング詳細設計書 | 誤りの分類と RADIUS の応答 |
-| D-08 インフラ設定・運用設計書 | compose、環境変数、公開範囲、仮名の鍵のファイルの置き場所 |
-| D-09 Auth Server詳細設計書 | セッションの作成（Class）、利用の集計の `auth_ok`・`reauth_ok`、仮名と再認証 ID の発行 |
+| D-08 インフラ設定・運用設計書 | compose、環境変数、公開範囲、仮名の鍵のファイルと CUI の鍵のファイルの置き場所 |
+| D-09 Auth Server詳細設計書 | セッションの作成（Class）、利用の集計の `auth_ok`・`reauth_ok`、仮名と再認証 ID の発行、Access-Accept に返す Chargeable-User-Identity（返す条件、回転と固定、範囲） |
 | aka-mvpset の課金レコード（`docs/charging-records.md`） | §5.2（利用の集計の項目と使い方） |
 
 ### 1.4 対象外
@@ -39,6 +39,7 @@
 | 複数の Class | 最初に読めた UUID の 1 つだけを使う |
 | Accounting-On / Off による NAS のセッションの一括の終了 | しない。セッションは期限（24 時間）で消える |
 | 再認証 ID の User-Name からの IMSI | 決められない（高速再認証の文脈は 1 回で使い切りで、残らない）。Class のセッションか重複の判定のキーで決まる（§5.5） |
+| Accounting の Chargeable-User-Identity の値の記録 | しない。acct は IMSI を決めるのに使うだけで、値をセッションにもログにも残さない。Access-Accept で返した値は、auth がセッションとログに残す（D-09） |
 | CoA / Disconnect | 持たない（設計概要 §2） |
 
 ### 1.5 準拠する規格
@@ -48,6 +49,8 @@
 | RFC 2865 | Proxy-State、Class、Vendor-Specific |
 | RFC 2866 | Accounting-Request / Response、Request Authenticator、Acct-Status-Type（Start・Stop・Interim-Update・Accounting-On・Accounting-Off） |
 | RFC 2869 | Acct-Input/Output-Gigawords、Event-Timestamp |
+| RFC 4372 | Chargeable-User-Identity（NAS が Access-Accept で受け取り、Accounting に付けてくる値。IMSI を決めるのに使う） |
+| RFC 5580 | Operator-Name（回転の Chargeable-User-Identity の範囲を確かめるのに使う） |
 | RFC 5080 §2.2.2 | 重複した要求の見分け方（送信元、Identifier、Request Authenticator） |
 | RFC 5997 | Status-Server |
 | RFC 4187 §4.1.1、3GPP TS 23.003 | User-Name に写る EAP の Identity の種類（永続 ID・仮名・再認証 ID）と先頭の文字 |
@@ -63,21 +66,26 @@
 | 刻印 | エッジが付けるテナントの ID（Vendor-Specific。既定は Vendor-Id 32473、Vendor-Type 1） |
 | 永続 ID・仮名・再認証 ID | EAP の Identity の 3 つの種類。永続 ID は先頭 `0`（EAP-AKA）・`6`（EAP-AKA'）に IMSI が続く。仮名（先頭 `2`・`7`）は auth が IMSI を鍵で暗号化して渡したもの、再認証 ID（先頭 `4`・`8`）は高速再認証のために渡した乱数（設計概要 §8.5・§8.6）。AP は EAP の Identity を User-Name に写すので、Accounting の User-Name はこのどれかになる |
 | 仮名の鍵のファイル | 仮名を作り、IMSI に戻すための鍵のファイル（`RADIUS_PSEUDONYM_KEYS_FILE`）。auth と acct が同じファイルを読む |
+| CUI | Chargeable-User-Identity（RFC 4372）。auth が Access-Accept で返し、NAS が Accounting に付けてくる値。加入者ごとに、期間ごとに変わる値（回転。`~` で始まる 23 文字で、IMSI を鍵で暗号化したもの）か、管理API で決めた値（固定）のどちらか（設計概要 §8.7、D-09） |
+| 範囲 | 回転の CUI の値を分ける単位。刻印のテナントと Operator-Name（RFC 5580）の組（Operator-Name がなければテナントだけ） |
+| CUI の鍵のファイル | 回転の CUI の値を作り、IMSI に戻すための鍵のファイル（`RADIUS_CUI_KEYS_FILE`。仮名の鍵のファイルとは別のファイルで、形は同じ）。auth・acct・admin が同じファイルを読む |
 
 ## 2. パッケージ構成
 
 | パッケージ | 役目 |
 |---|---|
-| `internal/acct` | 入口（`Main`）。設定・ログ・Valkey・healthcheck の口・RADIUS サーバーを組み立て、仮名の鍵のファイルを読み（起動のときと `SIGHUP`。§9）、セッションの索引の掃除（§6）を動かす |
+| `internal/acct` | 入口（`Main`）。設定・ログ・Valkey・healthcheck の口・RADIUS サーバーを組み立て、仮名の鍵のファイルと CUI の鍵のファイルを読み（起動のときと `SIGHUP`。§9）、セッションの索引の掃除（§6）を動かす |
 | `internal/acct/config` | 環境変数の読み込みと固定値（§3） |
 | `internal/acct/server` | RADIUS のハンドラー。Code の振り分け、Request Authenticator の検証、属性の取り出し、Accounting-Response の送信 |
-| `internal/acct/radius` | 属性の取り出し（Gigawords・Event-Timestamp を含む）、Request Authenticator の計算、Accounting-Response の組み立て |
-| `internal/acct/processor` | 1 つの Accounting-Request の処理。刻印のテナント、User-Name の IMSI（永続 ID か、仮名を鍵で戻したもの）、日の割り当てを決めて記録に渡し、結果をログに出す |
+| `internal/acct/radius` | 属性の取り出し（Gigawords・Event-Timestamp・Chargeable-User-Identity・Operator-Name を含む）、Request Authenticator の計算、Accounting-Response の組み立て |
+| `internal/acct/processor` | 1 つの Accounting-Request の処理。刻印のテナント、要求の属性からの IMSI（Chargeable-User-Identity、なければ User-Name の永続 ID か、仮名を鍵で戻したもの）、日の割り当てを決めて記録に渡し、結果をログに出す |
 | `internal/acct/store` | 記録の Lua（`accountScript`）と、重複の判定のキー |
-| `internal/radiussrv` | auth と共通の受け口（待ち受け、受けたパケットの goroutine への受け渡し、パニックの回復、`Guard`、共有シークレット、刻印の信頼の印、Proxy-State、Status-Server） |
+| `internal/radiussrv` | auth と共通の受け口（待ち受け、受けたパケットの goroutine への受け渡し、パニックの回復、`Guard`、共有シークレット、刻印の信頼の印、Proxy-State、Status-Server、Operator-Name の形の検査） |
 | `internal/sessions` | セッションと索引のキー、掃除（auth・acct・admin で共通） |
 | `internal/usage` | 利用の集計のキー、日の割り当て、期限（auth・acct・admin で共通） |
 | `internal/pseudonym` | 仮名の鍵のファイルの読み込み（`LoadInto`）と、仮名を IMSI に戻す処理（`Keyring.Open`）。auth と共通で、acct は戻すことだけに使う（仮名を作らない） |
+| `internal/cui` | CUI の鍵のファイルの読み込み（`LoadInto`）と、回転の値を IMSI・期間・範囲に戻す処理（`Keyring.Decode`）、値の形の見分け。auth・admin と共通で、acct は戻すことだけに使う（値を作らない） |
+| `internal/subscriber` | 固定の CUI の値を持ち、ルールに刻印のテナントを持つ加入者を引く（`FixedCUIForTenant`。索引 `cui:fixed:{値}` と、当たった加入者の `sub:{imsi}` の CUI の設定とルールを読む）。acct が加入者のデータを読むのは、ここだけである |
 | `internal/health`・`internal/envconf`・`internal/logging`・`internal/valkey` | healthcheck の口、環境変数、ログ、Valkey の接続（共通） |
 
 - 依存は `acct` → `server` → `processor` → `store` の向きで、共通のパッケージはサブコマンドのパッケージを読まない。
@@ -95,6 +103,7 @@
 | `RADIUS_FALLBACK_SECRET` | 空 | 予備の共有シークレット。空なら、RADIUS クライアントとして登録していない送信元のパケットは捨てる。設定すると起動のときに WARN を出す |
 | `RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE` | `32473`・`1` | 刻印の Vendor-Id と Vendor-Type（auth と同じ値にする） |
 | `RADIUS_PSEUDONYM_KEYS_FILE` | `/etc/aka-radius/pseudonym/keys` | 仮名の鍵のファイル（auth と同じファイル。compose は `deployments/pseudonym/` を読み取り専用でマウントする）。User-Name が仮名の Accounting の IMSI を決めるのに使う。なくても、読めなくても起動する（§9） |
+| `RADIUS_CUI_KEYS_FILE` | `/etc/aka-radius/cui/keys` | CUI の鍵のファイル（auth・admin と同じファイル。compose は `deployments/cui/` を読み取り専用でマウントする）。回転の Chargeable-User-Identity から Accounting の IMSI を決めるのに使う。なくても、鍵が 1 行もなくても、読めなくても起動する（§9） |
 | `RADIUS_REQUEST_TIMEOUT` | `4s` | 要求 1 つの処理の期限（500ms〜30s） |
 | `RADIUS_MAX_INFLIGHT` | `256` | 同時に処理する要求の上限 |
 | `RADIUS_LOG_LEVEL` | `INFO` | ログのレベル |
@@ -136,7 +145,9 @@
 | Acct-Status-Type（40） | 必須。1 Start、2 Stop、3 Interim-Update、7 Accounting-On、8 Accounting-Off |
 | Acct-Session-Id（44） | Start・Stop・Interim では必須。重複の判定のキーとセッションの `acct_id` |
 | Class（25） | UUID として読めればセッションの ID |
-| User-Name（1） | セッションも重複の判定のキーも IMSI を持たないときに、永続 ID（`0<IMSI>@realm`・`6<IMSI>@realm`、または 15 桁）から IMSI を取る。仮名（`2`・`7` で始まる 23 文字）なら鍵で IMSI に戻す（§5.5） |
+| User-Name（1） | セッションも重複の判定のキーも IMSI を持たず、Chargeable-User-Identity からも決まらないときに、永続 ID（`0<IMSI>@realm`・`6<IMSI>@realm`、または 15 桁）から IMSI を取る。仮名（`2`・`7` で始まる 23 文字）なら鍵で IMSI に戻す（§5.5） |
+| Chargeable-User-Identity（89） | セッションも重複の判定のキーも IMSI を持たないときに、User-Name より先に IMSI の手がかりにする（§5.5）。値が NUL 1 オクテットのもの（CUI を受け取っていない NAS が付ける印）は、ないものとして扱う |
+| Operator-Name（126） | 回転の Chargeable-User-Identity の範囲（刻印のテナントと Operator-Name の組）を確かめるのに使う（§5.5）。印字できる ASCII（0x21〜0x7E。空白なし）の 1〜253 オクテットでなければ、ないものとして扱う |
 | NAS-Identifier（32）・NAS-IP-Address（4） | 重複の判定のキー（NAS-Identifier、なければ NAS-IP-Address）。NAS-Identifier はセッションとログにも残す |
 | Acct-Session-Time（46） | 時間の累計 |
 | Acct-Input/Output-Octets（42・43）と Gigawords（52・53） | 送受信の量の累計（Gigawords × 2^32 + Octets） |
@@ -180,7 +191,7 @@ auth と共通の `radiussrv.Guard` が、ハンドラーの前で受け持つ�
 7. 重複の判定のキーに、今回の種類・累計・IMSI・テナントを書き、期限を 24 時間に延ばす。
 8. セッションがあれば、更新して期限と索引を延ばす（Stop なら消す）（§5.8）。
 
-- 呼び出し側（`processor`）が Lua の前に決めるのは、刻印のテナント（信頼の印は Valkey の `client:{ip}` を引く）、User-Name の IMSI（永続 ID か、仮名を鍵で戻したもの。§5.5）、足し込む日の 3 つ。仮名を戻すのはプロセスの中の計算で、Valkey を引かない（対応表を持たない）。
+- 呼び出し側（`processor`）が Lua の前に決めるのは、刻印のテナント（信頼の印は Valkey の `client:{ip}` を引く）、要求の属性から決めた IMSI（Chargeable-User-Identity から。決まらなければ User-Name の永続 ID か、仮名を鍵で戻したもの。§5.5）、足し込む日の 3 つ。仮名と回転の CUI を戻すのはプロセスの中の計算で、Valkey を引かない（対応表を持たない）。固定の CUI だけは、Lua の前に索引 `cui:fixed:{値}` と、当たった加入者の `sub:{imsi}` を引く。回転の値の範囲が合わなかったことのログ（`ACCT_CUI_SCOPE_MISMATCH`）は、Lua の結果（Class のセッションがあったか、再送か）を見てから出す（§5.5）。
 - 本PoC（eapaka-radius-server-poc）は重複の判定を GET と SET の 2 回で行い、セッションの更新も別の操作だったので原子的でなかった。累計も持たず、利用の集計もなかった。
 
 ### 5.2 読み書きするキー
@@ -193,6 +204,8 @@ auth と共通の `radiussrv.Guard` が、ハンドラーの前で受け持つ�
 | `usage:{yyyymmdd}:{tenantId}:{imsi}` | 足す | 利用の集計（Hash） |
 | `usage:idx:{yyyymmdd}` | 足す | その日の集計の索引（Sorted Set。メンバーは `{tenantId}:{imsi}`） |
 | `client:{ip}` | 読む | `trust_stamp`（刻印を信頼する印）。Lua の外で引く |
+| `cui:fixed:{値}` | 読む | 固定の CUI の値を持つ加入者の IMSI（Set）。Accounting に固定の形の CUI が付いていて、信頼する刻印があるときだけ、Lua の外で引く。書くのは、加入者を変更・削除する Lua（admin） |
+| `sub:{imsi}` | 読む | 索引に当たった加入者の `cui_mode`・`cui_value`・`rules`。今もその値を持つか、ルールに刻印のテナントを持つかを確かめる。Lua の外で引く |
 
 - `{NAS}` は NAS-Identifier、なければ NAS-IP-Address（段階 2-4 の J3）。送信元はエッジのトンネルの IP なので、エッジの奥の AP の間で Acct-Session-Id が重なっても混ざらないように、NAS で分ける。
 - 形の詳細は D-02。
@@ -243,17 +256,42 @@ IMSI:
 |---|---|
 | 1 | セッションの IMSI |
 | 2 | 重複の判定のキーに残した IMSI |
-| 3 | User-Name（`@` より後は見ない）。永続 ID（`0`・`6` に続く 15 桁、または 15 桁）ならその IMSI。仮名（`2`・`7` で始まる 23 文字）なら、仮名の鍵で戻した IMSI |
-| 4 | どれもなければ集計しない（`ACCT_IMSI_UNKNOWN`、WARN。User-Name をログに出す） |
+| 3 | Chargeable-User-Identity。どちらの値も、その Accounting の刻印のテナントの中でだけ使う。回転の値は CUI の鍵で戻した IMSI（範囲が合うものだけ）。固定の値は、その値を持ち、ルールに刻印のテナントを持つ加入者が 1 人だけのときの、その IMSI |
+| 4 | User-Name（`@` より後は見ない）。永続 ID（`0`・`6` に続く 15 桁、または 15 桁）ならその IMSI。仮名（`2`・`7` で始まる 23 文字）なら、仮名の鍵で戻した IMSI |
+| 5 | どれもなければ集計しない（`ACCT_IMSI_UNKNOWN`、WARN。User-Name をログに出す） |
 
 - 一度決まった IMSI とテナントは重複の判定のキーに残るので、Class のない Interim・Stop や、セッションが消えた後の Accounting でも同じ値で集計する。
+
+Chargeable-User-Identity（設計概要 §8.7・§10.2。§17.1 の「Chargeable-User-Identity で決めたこと」の CX9）:
+
+- NAS は、Access-Accept で受け取った CUI を Accounting に付ける（RFC 4372）。auth が CUI を返すのは、設定（`RADIUS_CUI`）の条件に合うときだけで（D-09）、返していなければ Accounting にも付かない。付いていれば、Class のない Accounting や、セッションが消えた後の Accounting でも、User-Name に頼らずに IMSI を決められる。
+- 値の種類は形で見分ける（回転の値は `~` で始まる 23 文字。固定の値には `~` を使えないので、重ならない）。
+
+| CUI の値 | IMSI に使う条件 | 使わないとき（ログ） |
+|---|---|---|
+| 回転の値 | CUI の鍵で IMSI に戻せて、その Accounting の範囲（刻印のテナントと Operator-Name の組）が、値を作ったときの範囲と合う | acct が CUI の鍵を読み込んでいない（`ACCT_CUI_UNREADABLE`、DEBUG。`reason` は `no_key`）。戻せない（`ACCT_CUI_UNREADABLE`、DEBUG。`reason` は `decode`。ほかの鍵の値、鍵の行を消した世代の値、でたらめな値）。範囲が合わない（`ACCT_CUI_SCOPE_MISMATCH`。WARN か DEBUG。下） |
+| 固定の値（1〜64 文字。英数字と `.` `_` `-` `@`） | 信頼する刻印があり、その値を持ち、ルールに刻印のテナントを持つ加入者が 1 人だけ | 信頼する刻印がない（索引を引かない。ログなし）。刻印のテナントの中で、同じ値を複数の加入者が持つ・誰も持たない（ログなし）。索引か加入者を読めない（`ACCT_CUI_LOOKUP_ERR`、ERROR） |
+| ない、NUL 1 オクテット、どちらの形でもない | — | 使わない（ログなし） |
+
+- 使わないときは、User-Name（4）に進む。CUI のために Accounting を落とすことはなく、応答も記録も今までどおり行う。
+- CUI から IMSI が決まったときは、User-Name を見ない（2 つを突き合わせることもしない）。
+- **刻印のテナントの中でだけ使う**のは、ほかのテナントやほかの相手に向けて作った値、ほかのテナントの加入者の値を持ち込まれても、その加入者の利用に数えないためである。回転の値も固定の値も同じ扱いである。
+  - テナントは、信頼する送信元の刻印（テナントの決め方の 1）だけを使う。重複の判定のキーやセッションのテナントでは代えない。刻印がない・信頼しない送信元の Accounting では、どちらの値も使わない（回転の値は、範囲を確かめられないので `ACCT_CUI_SCOPE_MISMATCH` になる。固定の値は、索引を引かずに飛ばす）。
+  - 回転の値は、テナントに加えて Operator-Name も合わせる。auth が値を作ったときの Operator-Name と同じ値が、Accounting にも付いていなければ合わない（付いていなかった認証の値は、Operator-Name のない Accounting でだけ合う）。
+  - 固定の値は、加入者のルールのテナントで絞る（`subscriber.Store.FixedCUIForTenant`）。同じ値をほかのテナントの加入者が持っていても混ざらず、刻印のテナントの中で 1 人に決まれば使う。Operator-Name は見ない（auth も、固定の値は Operator-Name によらず返す。D-09）。
+- **`ACCT_CUI_SCOPE_MISMATCH` の出し方**: 記録（Lua）の後に出す。WARN にするのは、Class のセッションがなく（セッションで IMSI が決まらなかった）、再送（重複）でもないときだけである。セッションがあったとき（CUI を使う場面でなかった）と再送では、DEBUG にとどめる。Access-Request と Accounting で Operator-Name の付け方が違う NAS で、Accounting のたびに WARN を出さないためである。項目は `acct_session_id`・`tenant_id`（刻印のテナント）・`operator_name`・`cui_imsi`（値を戻して得た IMSI。`RADIUS_LOG_MASK_IMSI` に従う。その Accounting の IMSI として使った値ではないので、`imsi` とは別の名前にしてある）。CUI の値そのものは出さない。
+- **期間は見ない**。期間が過ぎた値でも戻す（長いセッションの Accounting でも IMSI を決められるように）。期間の始まりが今より 1 時間を超えて先の値だけは、戻せないものとして扱う。
+- 鍵は、鍵のファイルにあるどの世代でも戻せる（値を作るのに使う最後の行の鍵に限らない）。
+- **固定の値を 1 人に限る**のは、同じ値を複数の加入者に付けられる（1 人が複数の端末を持つ場合）ので、値だけでは誰の利用かを決められないためである。そのときは、Class のセッションか User-Name で決まる。
+- 固定の値の索引は、加入者の今の設定で確かめてから使う。索引に IMSI が残っていても、その加入者がもういない・今の設定がその値でないときは、数えない（索引を知らない前の版に戻している間に加入者を消した、などで残ることがある。索引は書き換えない）。
+- 回転の値は鍵で戻すだけで、その IMSI の加入者が今いるかは確かめない（User-Name の永続 ID・仮名と同じ扱い）。
 
 User-Name の仮名（設計概要 §10.2。仮名と高速再認証の PR8）:
 
 - AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の Accounting の User-Name は仮名になる。実機での確かめ（2026-12-06）では、AP は EAP-Response/Identity の値（端末が最初に出した ID）をそのまま入れた。AKA-Identity の往復で別の ID に落ちても変わらないので、auth が読めなかった古い再認証 ID やほかの EAP サーバーの仮名のこともある。IMSI の決め方は変えない（まず Class のセッション。Access-Accept に User-Name を返して AP に使わせることはしない。設計概要 §17.1 の PR18）。acct は auth と同じ鍵のファイルを読み、仮名を IMSI に戻す（`internal/pseudonym` の `Keyring.Open`。仮名の形と鍵のファイルの形は設計概要 §8.5・D-09）。
 - 仮名の期限（`RADIUS_PSEUDONYM_MAX_AGE`）は見ない。既定（`0`）では auth も時間の期限で断らない。auth に時間を設定したときも、期限は認証のときに auth が確かめてあり、長いセッションの Accounting でも IMSI を決められるように、acct は見ない。発行の時刻が今より 1 時間以上先のものは、auth と同じく読めないものとして扱う。
 - 鍵は、鍵のファイルにあるどの世代でも戻せる（発行に使う最後の行の鍵に限らない）。鍵の印に当たる行を消した後の仮名は戻せない。
-- 次のものは User-Name から IMSI を取れない（空として 4 に進む）。
+- 次のものは User-Name から IMSI を取れない（空として 5 に進む）。
 
 | User-Name | 理由 |
 |---|---|
@@ -264,10 +302,10 @@ User-Name の仮名（設計概要 §10.2。仮名と高速再認証の PR8）:
 
 `ACCT_IMSI_UNKNOWN` になる場面:
 
-- 集計しないのは、1〜3 のどれでも IMSI が決まらないときだけである。高速再認証で通った端末は、Access-Accept のたびに auth が新しいセッションと Class を作る（§5.8）ので、User-Name が再認証 ID でも、Class のセッション（1）で IMSI が決まる。
-- 当たるのは、Class がない（AP が Class を返さない）か Class のセッションが消えていて、重複の判定のキーにもまだ IMSI がなく（その Acct-Session-Id の最初の Accounting）、User-Name が上の表のどれかのときである。たとえば、端末が PMKSA のキャッシュでつなぎ直し、前のセッションが期限で消えた後に、再認証 ID の User-Name で新しい Acct-Session-Id の Accounting が届いたとき。
+- 集計しないのは、1〜4 のどれでも IMSI が決まらないときだけである。高速再認証で通った端末は、Access-Accept のたびに auth が新しいセッションと Class を作る（§5.8）ので、User-Name が再認証 ID でも、Class のセッション（1）で IMSI が決まる。
+- 当たるのは、Class がない（AP が Class を返さない）か Class のセッションが消えていて、重複の判定のキーにもまだ IMSI がなく（その Acct-Session-Id の最初の Accounting）、Chargeable-User-Identity でも決まらず（付いていない、使えない）、User-Name が上の表のどれかのときである。たとえば、端末が PMKSA のキャッシュでつなぎ直し、前のセッションが期限で消えた後に、再認証 ID の User-Name で新しい Acct-Session-Id の Accounting が届いたとき。
 - 仮名を発行しているのに acct が鍵を読み込んでいない（起動のログが `PSEUDONYM_KEYS_NONE`、または `PSEUDONYM_KEYS_LOAD_ERR`）と、同じ場面で仮名の User-Name も読めずに当たる。鍵のファイルを作った・入れ替えた後は、auth だけでなく acct にも読み直させる（§9）。
-- このとき重複の判定のキーとセッションの扱いは今までどおり（IMSI なしで種類と累計だけを残し、セッションは作らない。§5.8）。後から Class のセッションや読める User-Name で IMSI が決まれば、その回からの増分を集計する。
+- このとき重複の判定のキーとセッションの扱いは今までどおり（IMSI なしで種類と累計だけを残し、セッションは作らない。§5.8）。後から Class のセッションや、使える Chargeable-User-Identity、読める User-Name で IMSI が決まれば、その回からの増分を集計する。
 
 ### 5.6 日の割り当て
 
@@ -297,8 +335,9 @@ User-Name の仮名（設計概要 §10.2。仮名と高速再認証の PR8）:
 - Class の UUID で `sess:{uuid}` を引く。セッションは auth が Access-Accept で作る（D-09）。フル認証でも高速再認証でも、Accept のたびに新しいセッション（新しい UUID の Class）を作る。高速再認証の前のセッションは、AP が Stop を送れば消え、送らなければ期限で消える。
 - Start・Interim: `nas_ip`（送信元）、`nas_identifier`、`calling_station_id`、`client_ip`（Framed-IP-Address）、`acct_id`、`last_update` と最後の累計（`seconds`・`input_octets`・`output_octets`。表示用）を書き、Start では `start_time` も書く。期限を受けた時刻から 24 時間に延ばし、IMSI とテナントの索引のスコアも同じ期限にする。
 - Stop: セッションを消し、索引から外す。
-- Class があってセッションが消えている（Access-Accept を経ないつなぎ直し、期限切れ、auth の作成の失敗）とき、Start・Interim で IMSI が決まれば（§5.5 の順。セッション → `acct:seen` → User-Name）、同じ Lua の中でセッションを作り直す（段階 6-5。aka-mvpset の確認事項 C6-4）。`imsi`・`tenant_id` は Accounting で決めた値（テナントは刻印 → `acct:seen` → `0`）、`start_time` は今から Acct-Session-Time を引いた時刻にし、その後は Start・Interim と同じように項目・期限・索引を書く。`ACCT_SESSION_RESUMED`（INFO）を出す。端末が PMKSA のキャッシュでつなぎ直すと、AP は前の Class を付けて Accounting を送るが、Access-Accept がないのでセッションはない（受入試験の予行で、一晩に 163 回 `ACCT_SESSION_NOT_FOUND` が出た）。
+- Class があってセッションが消えている（Access-Accept を経ないつなぎ直し、期限切れ、auth の作成の失敗）とき、Start・Interim で IMSI が決まれば（§5.5 の順。セッション → `acct:seen` → Chargeable-User-Identity → User-Name）、同じ Lua の中でセッションを作り直す（段階 6-5。aka-mvpset の確認事項 C6-4）。`imsi`・`tenant_id` は Accounting で決めた値（テナントは刻印 → `acct:seen` → `0`）、`start_time` は今から Acct-Session-Time を引いた時刻にし、その後は Start・Interim と同じように項目・期限・索引を書く。`ACCT_SESSION_RESUMED`（INFO）を出す。端末が PMKSA のキャッシュでつなぎ直すと、AP は前の Class を付けて Accounting を送るが、Access-Accept がないのでセッションはない（受入試験の予行で、一晩に 163 回 `ACCT_SESSION_NOT_FOUND` が出た）。
 - Class がない、IMSI が分からない、Stop のときは、セッションを作らず、利用の集計と重複の判定のキーだけを更新し、`ACCT_SESSION_NOT_FOUND`（WARN）を出す。
+- セッションの `cui`・`operator_name`（auth が Access-Accept のときに、返した CUI と Operator-Name を書く。D-09）は、acct は書かない。auth が作ったセッションでは残り、acct が作り直したセッションにはない。
 - 期限切れの索引は、admin が読むときと acct の定期の掃除（§6）で消す。
 
 ### 5.9 Accounting-On / Off
@@ -334,6 +373,7 @@ acct は、起動のときと 1 時間ごとに `sessions.Store.Sweep` を動か
 | 対応しない Code・Acct-Status-Type | なし | `RADIUS_UNKNOWN_CODE`（WARN） |
 | 同時に処理する上限を超えた | なし | `RADIUS_OVERLOAD`（WARN） |
 | 記録できない（Valkey、期限） | なし | `VALKEY_CONN_ERR`（ERROR） |
+| Chargeable-User-Identity を使えない（鍵がない、戻せない、範囲が合わない、刻印がない、刻印のテナントの中で 1 人に決まらない、固定の値の索引を読めない） | Accounting-Response（CUI を使わずに、User-Name で IMSI を決めて記録する） | §5.5 の表 |
 | 重複・順序の誤り・テナントや IMSI が分からない | Accounting-Response | §5.3・§5.5 の表 |
 | パケットの処理中のパニック | なし | `SYS_PANIC`（ERROR） |
 | 応答を送れない | — | `PKT_SEND_ERR`（ERROR） |
@@ -365,9 +405,16 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 | `PSEUDONYM_KEYS_LOADED`・`PSEUDONYM_KEYS_RELOADED` | INFO | 仮名の鍵のファイルを読んだ（起動のとき・`SIGHUP`。`count`・`issuing_indicator`。鍵の値は出さない） |
 | `PSEUDONYM_KEYS_NONE` | INFO | 仮名の鍵のファイルがない（User-Name の仮名を読まない。`SIGHUP` のときは前に読んだ鍵があればそのまま使い、`keeps_previous` に出す） |
 | `PSEUDONYM_KEYS_LOAD_ERR` | ERROR | 仮名の鍵のファイルはあるが読めない・形が違う（起動のときは鍵なしで続け、`SIGHUP` のときは前の鍵のまま続ける） |
+| `ACCT_CUI_SCOPE_MISMATCH` | WARN / DEBUG | 回転の CUI が、ほかのテナントか Operator-Name に向けて作った値だった（IMSI に使わない）。Class のセッションがなく、再送でもないときだけ WARN で、セッションがあったときと再送では DEBUG。項目は `acct_session_id`・`tenant_id`・`operator_name`・`cui_imsi`（値を戻して得た IMSI）。§5.5 |
+| `ACCT_CUI_UNREADABLE` | DEBUG | 回転の形の CUI を読めない（IMSI に使わない）。`reason` は `no_key`（acct が CUI の鍵を読み込んでいない）か `decode`（鍵で戻せない。`error` つき）。`acct_session_id` |
+| `ACCT_CUI_LOOKUP_ERR` | ERROR | 固定の CUI の値の索引か加入者を読めない（IMSI に使わずに、記録は続ける。`acct_session_id`・`error`） |
+| `CUI_KEYS_LOADED`・`CUI_KEYS_RELOADED` | INFO | CUI の鍵のファイルを読んだ（起動のとき・`SIGHUP`。`cui_keys_file`・`count`・`issuing_indicator`。鍵の値は出さない） |
+| `CUI_KEYS_NONE` | INFO | CUI の鍵がない（鍵のファイルがないか、鍵が 1 行もない。回転の CUI から IMSI を決めない。`SIGHUP` のときは前に読んだ鍵があればそのまま使い、`keeps_previous` に出す） |
+| `CUI_KEYS_LOAD_ERR` | ERROR | CUI の鍵のファイルの形が違う・読めない（起動のときは鍵なしで続け、`SIGHUP` のときは前の鍵のまま続ける） |
 
 - 課金のログには `trace_id`・`src_ip`・`nas_identifier`・`acct_session_id` を付ける。送信元はエッジなので、AP は `nas_identifier` で見分ける。
 - acct は仮名を戻したことをログに出さない（`ACCT_START` などの `imsi` に、戻した IMSI が出る）。仮名と IMSI の対応を調べるときは、auth の `PSEUDONYM_ISSUED`・`PSEUDONYM_ACCEPTED` を見る（D-04）。
+- acct は、CUI から IMSI を決めたこともログに出さない（`ACCT_START` などの `imsi` に、決めた IMSI が出る）。Accounting に付いていた CUI の値も、ログに出さない。CUI の値と加入者の対応を調べるときは、auth の `AUTH_SUCCESS`・`REAUTH_SUCCESS` の `cui` か、管理API の `GET /cui/lookup`（D-13）を使う。
 - IMSI は既定でマスクしない（`RADIUS_LOG_MASK_IMSI=false`。設計概要の決定事項 7）。
 
 ## 9. 起動と停止
@@ -376,11 +423,11 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 2. 起動のログ（`build`・`listen_addr`・`fallback_secret`（設定の有無）・`stamp_vendor_id`・`stamp_vendor_type`・`request_timeout_ms`・`max_in_flight`）を出す。予備の共有シークレットがあれば WARN。
 3. Valkey につなぐ。届かなければ `VALKEY_CONN_ERR` を出して終了コード 1。
 4. healthcheck の口（`RADIUS_HEALTH_ADDR`。`GET /healthz` が Valkey の PING を返す）を開く。開けなければ `SYS_LISTEN_ERR` で終了コード 1。
-5. 仮名の鍵のファイル（`RADIUS_PSEUDONYM_KEYS_FILE`）を読む。読めれば `PSEUDONYM_KEYS_LOADED`。ファイルがなければ `PSEUDONYM_KEYS_NONE`、あるのに読めない・形が違えば `PSEUDONYM_KEYS_LOAD_ERR` を出し、どちらの場合も鍵なしで起動を続ける（User-Name の仮名を読まないだけで、ほかの記録は変わらない）。
+5. 仮名の鍵のファイル（`RADIUS_PSEUDONYM_KEYS_FILE`）を読む。読めれば `PSEUDONYM_KEYS_LOADED`。ファイルがなければ `PSEUDONYM_KEYS_NONE`、あるのに読めない・形が違えば `PSEUDONYM_KEYS_LOAD_ERR` を出し、どちらの場合も鍵なしで起動を続ける（User-Name の仮名を読まないだけで、ほかの記録は変わらない）。続けて、CUI の鍵のファイル（`RADIUS_CUI_KEYS_FILE`）を同じように読む（読めれば `CUI_KEYS_LOADED`、ファイルがないか鍵が 1 行もなければ `CUI_KEYS_NONE`、形が違う・読めなければ `CUI_KEYS_LOAD_ERR`。どの場合も起動を続ける。鍵がなければ、回転の CUI から IMSI を決めないだけである）。
 6. セッションの索引の掃除（§6）を始め、RADIUS の待ち受けを始める。待ち受けを開始できない（ポートが使われている）か、シグナルの前に終わったときは `SYS_LISTEN_ERR` で終了コード 1（compose の `restart` で起動し直す）。
 7. SIGTERM・SIGINT を受けたら、新しいパケットを受けるのをやめ、処理中のパケットが応答を送り終えるのを最大 5 秒待ってから待ち受けを閉じる。
 
-`SIGHUP`（`docker compose kill -s HUP acct`）を受けると、仮名の鍵のファイルを読み直す（acct が `SIGHUP` で読み直すのはこれだけ）。
+`SIGHUP`（`docker compose kill -s HUP acct`）を受けると、仮名の鍵のファイルと CUI の鍵のファイルを、この順に読み直す（acct が `SIGHUP` で読み直すのは、この 2 つだけ）。片方の読み直しが失敗しても、もう片方は読み直す。下の表は仮名の鍵のファイルのもので、CUI の鍵のファイルも同じ動きである（ログは `CUI_KEYS_RELOADED`・`CUI_KEYS_NONE`・`CUI_KEYS_LOAD_ERR`。CUI の鍵のファイルは、鍵が 1 行もないときも「ファイルがない」と同じ扱いになる）。
 
 | 読み直しの結果 | ログ | その後に使う鍵 |
 |---|---|---|
@@ -389,15 +436,18 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 | 読めない・形が違う | `PSEUDONYM_KEYS_LOAD_ERR` | 前の鍵のまま |
 
 - auth は、次の ID を渡す設定（`RADIUS_IDENTITY_ISSUE` が `none` 以外）で鍵のファイルがない・読めないと起動しない（D-09）。acct は発行の設定を持たず、鍵はあれば使うだけなので、鍵がなくても起動する。前の版から入れ替えても、鍵のファイルを置かなければ今までどおり動く。
-- 鍵のファイルはディレクトリごとマウントしているので、その場で書き換えても、置き換えても、読み直しで新しい中身を読む。鍵を足す・消すときは auth と acct の両方に `SIGHUP` を送る（手順は運用ガイド 13 章）。
+- CUI の鍵のファイルは、auth も acct も、なくても（鍵が 1 行もなくても）起動する。ファイルの形が違う・読めないとき、auth と admin は起動しないが（D-09、D-13）、acct は鍵なしで起動する。
+- 鍵のファイルはディレクトリごとマウントしているので、その場で書き換えても、置き換えても、読み直しで新しい中身を読む。仮名の鍵を足す・消すときは auth と acct の両方に `SIGHUP` を送る（手順は運用ガイド 13 章）。CUI の鍵を足す・消すときは、auth・acct・admin の 3 つに送る（`docker compose kill -s HUP auth acct admin`）。
 
 ## 10. 試験
 
 | 層 | 置き場所 | 内容 |
 |---|---|---|
-| 単体 | `internal/acct/processor`（偽物の記録と信頼の印）、`internal/acct/radius`、`internal/acct/server` | 刻印の扱い、User-Name の IMSI（永続 ID、期限を過ぎた仮名を含む仮名、ほかの鍵の仮名・再認証 ID・NAS-Identifier と同じ値・鍵なしは空）、日の割り当て、ログ、属性の取り出し、Authenticator、応答 |
+| 単体 | `internal/acct/processor`（偽物の記録と信頼の印）、`internal/acct/radius`、`internal/acct/server` | 刻印の扱い、User-Name の IMSI（永続 ID、期限を過ぎた仮名を含む仮名、ほかの鍵の仮名・再認証 ID・NAS-Identifier と同じ値・鍵なしは空）、Chargeable-User-Identity からの IMSI（回転の値は範囲が合うときだけで、期間が過ぎていても戻す。固定の値は刻印のテナントの中で 1 人に決まるときだけで、刻印のない送信元では使わない。使えなければ User-Name に落ちる。範囲が合わないときのログは、セッションで IMSI が決まっていれば WARN にしない）、日の割り当て、ログ、属性の取り出し（CUI の NUL 1 オクテット、印字できない Operator-Name を含む）、Authenticator、応答 |
 | 単体（miniredis） | `internal/acct/store`、`internal/sessions`、`internal/usage` | Lua の判定・増分・集計・セッションと索引の更新、掃除 |
 | 単体 | `internal/pseudonym` | 鍵のファイルの形、仮名を作る・戻す、鍵の世代、読み込み（auth と共通） |
+| 単体 | `internal/cui` | 回転の値を作る・戻す（範囲、期間、鍵の世代、戻せない値）、鍵のファイルの読み込み（auth・admin と共通） |
+| 単体（miniredis） | `internal/subscriber` | 固定の CUI の値の索引（付ける、付け替える、回転に戻す、加入者の削除で外れる、返す件数の上限、索引に残った IMSI を返さない、テナントで絞る） |
 | 受け口 | `internal/radiussrv` | 重複応答のキャッシュ（応答を入れてから送る）、上限、期限、本物の UDP での再送への応答 |
 | 結合（本物の Valkey と UDP） | `internal/acct/integration_test.go` | Start・Interim・Stop と再送、集計の値 |
 
@@ -439,3 +489,4 @@ JSON（1 行に 1 つ）で標準出力に出し、`app` は `acct`。項目と�
 | r19 | 2026-10-29 | MVP の段階 2-6 で改版（設計概要 §17.2）: 全面的に書き直した。§5 を、1 つの Lua（`internal/acct/store` の `accountScript`）による重複と順序の判定・前回の累計からの増分（Gigawords）・利用の集計への足し込み・セッションと索引の更新、重複の判定のキー `acct:seen:{送信元}:{NAS}:{Acct-Session-Id}`、テナントと IMSI の決め方、Event-Timestamp による日の割り当て、記録できないときは応答しないこと、Accounting-On/Off に作り直した。重複応答のキャッシュ・要求の期限・同時処理の上限（`radiussrv.Guard`）と受けたパケットの goroutine への受け渡し（§4.4）、セッションの索引の掃除（§6）を足した。環境変数を `RADIUS_` に改め、パッケージ構成・設定構造体・Dockerfile・ハンドラーや起動の処理などのコードの写しを要約にした。D-03・D-11・E-03 への参照を外した |
 | r20 | 2026-11-18 | MVP セットの段階 6-5 の Accounting のセッションの作り直し（aka-mvpset の確認事項 C6-4。受入試験の予行で、PMKSA のキャッシュのつなぎ直しのように Access-Accept を経ない Accounting が `ACCT_SESSION_NOT_FOUND`（WARN）を出し続けたため）の反映: §5.2 の `sess:` の行、§5.8 にセッションの作り直し（Start・Interim で、Class のセッションがなく IMSI が分かるとき）、§8.1 に `ACCT_SESSION_RESUMED` |
 | r21 | 2026-12-06 | 仮名と高速再認証（設計概要 §8.5・§8.6・§10.2、§17.1 の「仮名と高速再認証で決めたこと」の PR8）の反映: §5.5 の IMSI の決め方の 3 番目（User-Name）に、仮名を鍵で IMSI に戻す場合を足した（期限は見ない。再認証 ID、読めない仮名、エッジが NAS-Identifier と同じ値で補った User-Name は読めない）と、`ACCT_IMSI_UNKNOWN` になる場面。§3.1 に `RADIUS_PSEUDONYM_KEYS_FILE`、§9 に鍵のファイルの読み込み（なくても読めなくても起動する）と `SIGHUP` の読み直し、§8 に `PSEUDONYM_KEYS_*`。§5.7 に `reauth_ok`（auth が足す。`auth_ok` はフル認証だけ）、§5.8 に高速再認証の Accept でも新しいセッションと Class になること。§1・§2・§4.2・§5.1・§10 を合わせた。同じ日に、実機での確かめの後に決めたこと（設計概要 §17.1 の PR13・PR18）を反映した: §5.5 に、AP が User-Name に EAP-Response/Identity の値をそのまま入れることと、IMSI の決め方は変えないこと。仮名の期限の既定が `0` になったことに合わせて、期限を見ないことの説明を直した |
+| r22 | 2026-12-30 | Chargeable-User-Identity（CUI）を足した（設計概要 §8.7・§10.2、§17.1 の「Chargeable-User-Identity で決めたこと」の CX9）: §4.2 に Accounting で読む属性（Chargeable-User-Identity、Operator-Name）を足した。§5.5 の IMSI の決め方を、セッション → 重複の判定のキー → Chargeable-User-Identity → User-Name の順に改め、CUI の使い方（どちらの値も刻印のテナントの中でだけ使う。回転の値は鍵で戻して範囲が合うものだけ、固定の値はルールに刻印のテナントを持つ加入者が 1 人に決まるときだけ、期間は見ない、使えなければ User-Name に進む。`ACCT_CUI_SCOPE_MISMATCH` は、Class のセッションがなく再送でもないときだけ WARN）を書いた。§5.1・§5.2 に、Lua の前に決める IMSI と、固定の値の索引 `cui:fixed:{値}`・当たった加入者の `sub:{imsi}` の読み出しを足した。§5.8 に、acct はセッションの `cui`・`operator_name` を書かないことを足した。§3.1 に `RADIUS_CUI_KEYS_FILE`、§9 に CUI の鍵のファイルの読み込み（なくても読めなくても起動する）と `SIGHUP` の読み直し、§8 に `ACCT_CUI_SCOPE_MISMATCH`・`ACCT_CUI_UNREADABLE`・`ACCT_CUI_LOOKUP_ERR`・`CUI_KEYS_*`、§7 に CUI を使えないときの扱いを足した。§1・§2（`internal/cui`、`internal/subscriber`）・§10 を合わせた |

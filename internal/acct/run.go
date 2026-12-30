@@ -13,11 +13,13 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/acct/processor"
 	"github.com/oyaguma3/aka-radius/internal/acct/server"
 	"github.com/oyaguma3/aka-radius/internal/acct/store"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/health"
 	"github.com/oyaguma3/aka-radius/internal/logging"
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
+	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -77,14 +79,18 @@ func Main(build string) {
 	// 仮名の鍵（auth と同じファイル。User-Name が仮名の Accounting の IMSI を決める。なくても、読めなくても起動する）
 	pseudonymKeys := &pseudonym.Holder{}
 	pseudonym.LoadInto(pseudonymKeys, cfg.PseudonymKeysFile, false, "PSEUDONYM_KEYS_LOADED")
+	// CUI の鍵（auth と同じファイル。回転の CUI から Accounting の IMSI を決める。なくても、読めなくても起動する）
+	cuiKeys := &cui.Holder{}
+	cui.LoadInto(cuiKeys, cfg.CUIKeysFile, false, "CUI_KEYS_LOADED")
 	hupCh := make(chan os.Signal, 1)
 	signal.Notify(hupCh, syscall.SIGHUP)
 	go func() {
 		for range hupCh {
 			pseudonym.LoadInto(pseudonymKeys, cfg.PseudonymKeysFile, false, "PSEUDONYM_KEYS_RELOADED")
+			cui.LoadInto(cuiKeys, cfg.CUIKeysFile, false, "CUI_KEYS_RELOADED")
 		}
 	}()
-	srv := newServer(cfg, rdb, pseudonymKeys)
+	srv := newServer(cfg, rdb, pseudonymKeys, cuiKeys)
 
 	// 5. セッションの索引の掃除とセッションの数え上げ（起動のときと 1 時間ごと。MVP の設計概要 §10.1）
 	stop := make(chan struct{})
@@ -107,9 +113,10 @@ func Main(build string) {
 // newServer は acct の RADIUS サーバーを組み立てる（試験でも使う）。
 // 重複の判定・増分・利用の集計・セッションの更新は 1 つの Lua で行う（MVP の設計概要 §10）。
 // 受け口は、重複した要求への応答の再送、要求の期限、同時に処理する上限を受け持つ（§4・§9）。
-func newServer(cfg *config.Config, rdb *redis.Client, pseudonymKeys *pseudonym.Holder) *radiussrv.Server {
+func newServer(cfg *config.Config, rdb *redis.Client, pseudonymKeys *pseudonym.Holder, cuiKeys *cui.Holder) *radiussrv.Server {
 	proc := processor.New(store.NewRecordStore(rdb), radiussrv.NewStampTrust(rdb), cfg.LogMaskIMSI)
 	proc.SetPseudonymKeys(pseudonymKeys)
+	proc.SetCUI(cuiKeys, subscriber.NewStore(rdb))
 	handler := radiussrv.NewGuard("ACCT", cfg.Guard, server.NewHandler(proc, cfg.StampVendorID, cfg.StampVendorType))
 	secretSource := radiussrv.NewSecretSource(radiussrv.NewClientStore(rdb), cfg.FallbackSecret)
 	return radiussrv.NewServer(cfg.ListenAddr, handler, secretSource)

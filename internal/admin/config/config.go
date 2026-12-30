@@ -2,9 +2,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"time"
 
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/envconf"
 )
 
@@ -29,6 +32,11 @@ type Config struct {
 	// StampVendorID・StampVendorType はテナントの刻印の Vendor-Id と Vendor-Type（/status に出す。auth と同じ環境変数）
 	StampVendorID   uint32
 	StampVendorType byte
+	// CUIKeysFile は CUI の鍵のファイル（RADIUS_CUI_KEYS_FILE、既定 /etc/aka-radius/cui/keys。auth と同じファイル。SIGHUP で読み直す）。
+	// 加入者の今の回転の値と、値から加入者を引く口に使う。なくても起動する
+	CUIKeysFile string
+	// CUIPeriod は回転の CUI の期間（RADIUS_CUI_PERIOD、既定 24h。auth と同じ値にする）
+	CUIPeriod time.Duration
 }
 
 // Load は環境変数から設定を読み込む。ピンのファイルと証明書は起動のときに読む（admin.Main）。
@@ -45,9 +53,16 @@ func Load() (*Config, error) {
 		NodeName:         os.Getenv("RADIUS_ADMIN_NODE_NAME"),
 		AdminClientsFile: envconf.String("RADIUS_ADMIN_CLIENTS_FILE", "/run/secrets/admin-clients"),
 		SourcesFile:      envconf.String("RADIUS_SOURCES_FILE", "/etc/aka-radius/sources/sources.json"),
+		CUIKeysFile:      envconf.String("RADIUS_CUI_KEYS_FILE", "/etc/aka-radius/cui/keys"),
 	}
 	if cfg.StampVendorID, cfg.StampVendorType, err = envconf.StampVendor(); err != nil {
 		return nil, err
+	}
+	if cfg.CUIPeriod, err = envconf.Duration("RADIUS_CUI_PERIOD", 24*time.Hour, cui.MinPeriod, cui.MaxPeriod); err != nil {
+		return nil, err
+	}
+	if !cui.ValidPeriod(cfg.CUIPeriod) {
+		return nil, errors.New("RADIUS_CUI_PERIOD must be 2h to 744h in whole hours")
 	}
 	if cfg.Audit, err = envconf.LoadAudit(); err != nil {
 		return nil, err

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/oyaguma3/aka-radius/internal/radiussrv"
 	"layeh.com/radius"
 )
 
@@ -24,9 +25,12 @@ const (
 	AttrTypeAcctSessionID   = 44
 	AttrTypeAcctSessionTime = 46
 	AttrTypeCallingStation  = 31
-	AttrTypeAcctInputGiga   = 52
-	AttrTypeAcctOutputGiga  = 53
-	AttrTypeEventTimestamp  = 55
+	// Chargeable-User-Identity（RFC 4372）と Operator-Name（RFC 5580）
+	AttrTypeChargeableUserIdentity = 89
+	AttrTypeOperatorName           = 126
+	AttrTypeAcctInputGiga          = 52
+	AttrTypeAcctOutputGiga         = 53
+	AttrTypeEventTimestamp         = 55
 )
 
 // 属性抽出エラー
@@ -126,6 +130,13 @@ func ExtractAccountingAttributes(packet *radius.Packet) (*AccountingAttributes, 
 	if v := packet.Get(radius.Type(AttrTypeCallingStation)); len(v) > 0 {
 		attrs.CallingStationID = string(v)
 	}
+
+	// Chargeable-User-Identity（RFC 4372）と Operator-Name（RFC 5580）。IMSI を決めるのに使う（MVP の設計概要 §8.7）
+	// 値が NUL 1 オクテットの CUI は「値を受け取っていない」の印なので、ないものとして扱う
+	if v := packet.Get(radius.Type(AttrTypeChargeableUserIdentity)); len(v) > 1 || (len(v) == 1 && v[0] != 0) {
+		attrs.CUI = string(v)
+	}
+	attrs.OperatorName = radiussrv.CleanOperatorName(packet.Get(radius.Type(AttrTypeOperatorName)))
 
 	// Proxy-State（複数可）
 	attrs.ProxyStates = extractProxyStatesRaw(packet)

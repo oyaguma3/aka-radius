@@ -35,6 +35,10 @@ type EAPContext struct {
 	// VlanID・SessionTimeout は採ったルールの値（Access-Accept に付ける。0 なら付けない）
 	VlanID         int `redis:"vlan_id"`
 	SessionTimeout int `redis:"session_timeout"`
+	// CUIRequested・OperatorName は、最初の Access-Request の Chargeable-User-Identity の有無と Operator-Name
+	// （最後の Access-Request に付いていないときに使う。MVP の設計概要 §8.7）
+	CUIRequested bool   `redis:"cui_requested"`
+	OperatorName string `redis:"operator_name"`
 
 	// 高速再認証（MVP の設計概要 §8.6）。
 	// KEncr・ReauthKey はフル認証で導出した鍵（ReauthKey は EAP-AKA の MK、EAP-AKA' の K_re）。

@@ -39,6 +39,8 @@ deployments/sources/*
 !deployments/sources/sources.example.json
 deployments/pseudonym/*
 !deployments/pseudonym/.gitkeep
+deployments/cui/*
+!deployments/cui/.gitkeep
 
 # Claude Code
 .claude/

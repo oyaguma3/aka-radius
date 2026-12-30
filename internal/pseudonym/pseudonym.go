@@ -83,7 +83,43 @@ func LoadFile(path string) (*Keyring, error) {
 
 // Parse は鍵のファイルの中身を読む（形は LoadFile と同じ）。鍵の値は誤りの文に出さない。
 func Parse(r io.Reader) (*Keyring, error) {
-	k := &Keyring{issuing: -1, random: rand.Reader}
+	set, err := ParseKeyLines(r, "pseudonym keys")
+	if err != nil {
+		return nil, err
+	}
+	k := &Keyring{issuing: set.Issuing, count: set.Count, random: rand.Reader}
+	for i, key := range set.Keys {
+		if key == nil {
+			continue
+		}
+		if k.blocks[i], err = aes.NewCipher(key); err != nil {
+			return nil, fmt.Errorf("pseudonym keys: key indicator %d: %w", i, err)
+		}
+		if k.aeads[i], err = newSealer(key); err != nil {
+			return nil, fmt.Errorf("pseudonym keys: key indicator %d: %w", i, err)
+		}
+	}
+	return k, nil
+}
+
+// MaxIndicators は鍵の印の数（0〜15）、KeySize は鍵の長さ（オクテット）。
+const (
+	MaxIndicators = maxIndicators
+	KeySize       = keySize
+)
+
+// KeySet は、鍵のファイルから読んだ鍵（鍵の印ごと。ない印は nil）。Issuing は最後の行の鍵の印、Count は鍵の数。
+type KeySet struct {
+	Keys    [maxIndicators][]byte
+	Issuing int
+	Count   int
+}
+
+// ParseKeyLines は、鍵のファイルの形（1 行に「<鍵の印 0〜15>=<64 桁の 16 進>」。# で始まる行と空の行は読み飛ばす）を読む。
+// 仮名の鍵のファイルと、同じ形のほかの鍵のファイル（CUI の鍵）で使う。label は誤りの文の頭に付ける名前。
+// 鍵が 1 つもなければ ErrNoKeys を返す。鍵の値は誤りの文に出さない。
+func ParseKeyLines(r io.Reader, label string) (KeySet, error) {
+	set := KeySet{Issuing: -1}
 	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
@@ -92,35 +128,30 @@ func Parse(r io.Reader) (*Keyring, error) {
 		}
 		ind, hexKey, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, fmt.Errorf("pseudonym keys: line %d: want <indicator>=<64 hex digits>", n)
+			return KeySet{}, fmt.Errorf("%s: line %d: want <indicator>=<64 hex digits>", label, n)
 		}
 		i, err := strconv.Atoi(strings.TrimSpace(ind))
 		if err != nil || i < 0 || i >= maxIndicators {
-			return nil, fmt.Errorf("pseudonym keys: line %d: the key indicator must be 0 to %d", n, maxIndicators-1)
+			return KeySet{}, fmt.Errorf("%s: line %d: the key indicator must be 0 to %d", label, n, maxIndicators-1)
 		}
 		key, err := hex.DecodeString(strings.TrimSpace(hexKey))
 		if err != nil || len(key) != keySize {
-			return nil, fmt.Errorf("pseudonym keys: line %d: the key must be %d hex digits", n, keySize*2)
+			return KeySet{}, fmt.Errorf("%s: line %d: the key must be %d hex digits", label, n, keySize*2)
 		}
-		if k.blocks[i] != nil {
-			return nil, fmt.Errorf("pseudonym keys: line %d: the key indicator %d appears twice", n, i)
+		if set.Keys[i] != nil {
+			return KeySet{}, fmt.Errorf("%s: line %d: the key indicator %d appears twice", label, n, i)
 		}
-		if k.blocks[i], err = aes.NewCipher(key); err != nil {
-			return nil, fmt.Errorf("pseudonym keys: line %d: %w", n, err)
-		}
-		if k.aeads[i], err = newSealer(key); err != nil {
-			return nil, fmt.Errorf("pseudonym keys: line %d: %w", n, err)
-		}
-		k.issuing = i
-		k.count++
+		set.Keys[i] = key
+		set.Issuing = i
+		set.Count++
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("pseudonym keys: %w", err)
+		return KeySet{}, fmt.Errorf("%s: %w", label, err)
 	}
-	if k.count == 0 {
-		return nil, ErrNoKeys
+	if set.Count == 0 {
+		return KeySet{}, ErrNoKeys
 	}
-	return k, nil
+	return set, nil
 }
 
 // GenerateLine は、鍵のファイルに足す 1 行（新しい鍵）を作る。
@@ -159,14 +190,38 @@ func (k *Keyring) Issue(prefix byte, imsi string, now time.Time) (string, error)
 	}
 	k.blocks[k.issuing].Encrypt(block[:], block[:])
 
-	// 鍵の印 4 ビット ‖ ブロック 128 ビット = 132 ビット。17 オクテットに左詰めにし、base64url の先頭の 22 文字を取る
+	return string(prefix) + EncodeTagged(k.issuing, block), nil
+}
+
+// TaggedLength は EncodeTagged の結果の長さ（文字）。
+const TaggedLength = Length - 1
+
+// EncodeTagged は「鍵の印 4 ビット ‖ ブロック 128 ビット」（132 ビット）を base64url の 22 文字にする
+// （17 オクテットに左詰めにし、先頭の 22 文字を取る）。仮名と CUI の値で同じ形を使う。
+func EncodeTagged(indicator int, block [aes.BlockSize]byte) string {
 	var buf [17]byte
-	buf[0] = byte(k.issuing) << 4
+	buf[0] = byte(indicator) << 4
 	for i, b := range block {
 		buf[i] |= b >> 4
 		buf[i+1] = b << 4
 	}
-	return string(prefix) + base64.RawURLEncoding.EncodeToString(buf[:])[:Length-1], nil
+	return base64.RawURLEncoding.EncodeToString(buf[:])[:TaggedLength]
+}
+
+// DecodeTagged は EncodeTagged の逆。22 文字の base64url でなければ false を返す。
+func DecodeTagged(s string) (indicator int, block [aes.BlockSize]byte, ok bool) {
+	if len(s) != TaggedLength {
+		return 0, block, false
+	}
+	// 22 文字は 132 ビット。23 文字目に 0 の 6 ビット（A）を足すと 17 オクテットと余りの 2 ビットになる
+	buf, err := base64.RawURLEncoding.Strict().DecodeString(s + "A")
+	if err != nil || len(buf) != 17 || buf[16]&0x0f != 0 {
+		return 0, block, false
+	}
+	for i := range block {
+		block[i] = buf[i]<<4 | buf[i+1]>>4
+	}
+	return int(buf[0] >> 4), block, true
 }
 
 // Opened は仮名を戻した結果。
@@ -182,18 +237,12 @@ func (k *Keyring) Open(username string, now time.Time, maxAge time.Duration) (Op
 	if len(username) != Length || (username[0] != PrefixAKA && username[0] != PrefixAKAPrime) {
 		return Opened{}, ErrNotPseudonym
 	}
-	// 22 文字は 132 ビット。23 文字目に 0 の 6 ビット（A）を足すと 17 オクテットと余りの 2 ビットになる
-	buf, err := base64.RawURLEncoding.Strict().DecodeString(username[1:] + "A")
-	if err != nil || len(buf) != 17 || buf[16]&0x0f != 0 {
+	ind, block, ok := DecodeTagged(username[1:])
+	if !ok {
 		return Opened{}, ErrNotPseudonym
 	}
-	ind := int(buf[0] >> 4)
 	if k.blocks[ind] == nil {
 		return Opened{}, ErrUnknownKey
-	}
-	var block [aes.BlockSize]byte
-	for i := range block {
-		block[i] = buf[i]<<4 | buf[i+1]>>4
 	}
 	k.blocks[ind].Decrypt(block[:], block[:])
 
@@ -211,6 +260,12 @@ func (k *Keyring) Open(username string, now time.Time, maxAge time.Duration) (Op
 	}
 	return opened, nil
 }
+
+// PackIMSI は 15 桁の IMSI を 8 オクテットに詰める（packIMSI。CUI の値でも同じ詰め方を使う）。
+func PackIMSI(dst []byte, imsi string) error { return packIMSI(dst, imsi) }
+
+// UnpackIMSI は PackIMSI の逆。埋めと数字の形が合わなければ false を返す。
+func UnpackIMSI(src []byte) (string, bool) { return unpackIMSI(src) }
 
 // packIMSI は 15 桁の IMSI を 8 オクテットに詰める（上の 4 ビットは 1。TS 33.234 §6.4.1 の Compressed IMSI）。
 func packIMSI(dst []byte, imsi string) error {
