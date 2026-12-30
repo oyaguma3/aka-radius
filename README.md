@@ -5,7 +5,7 @@
 
 このリポジトリは、VPS に分けて置いて顧客を収容する **MVP セット**（[aka-mvpset](https://github.com/oyaguma3/aka-mvpset)）の RADIUS サーバーのノードです。PoC セット（[eapaka-pocset](https://github.com/oyaguma3/eapaka-pocset) の `pocset-v1.0.1`）の [eapaka-radius-server-poc](https://github.com/oyaguma3/eapaka-radius-server-poc) の履歴を引き継いで作りました（もとのコミット `main` の `1f8aad1`、`develop` の `86e05a9`）。
 
-MVP のための改修は、[設計概要](docs/design-overview.md)（決定事項と段階の記録）のとおりに MVP セットの段階 2 で行いました（2-1〜2-6）。その後、仮名と高速再認証を足しました（2026-12。設計概要 §8.5・§8.6。既定では使いません）。運用は[運用ガイド](docs/operation-guide.md)、細かい仕様は D-文書（[ドキュメント一覧](docs/aka-radius_ドキュメント一覧_r76.md)）、管理API は [OpenAPI](docs/openapi/admin-api.yaml) にあります。
+MVP のための改修は、[設計概要](docs/design-overview.md)（決定事項と段階の記録）のとおりに MVP セットの段階 2 で行いました（2-1〜2-6）。その後、仮名と高速再認証を足しました（2026-12。設計概要 §8.5・§8.6。既定では使いません）。続けて、Chargeable-User-Identity（CUI）を足しました（2026-12。設計概要 §8.7）。運用は[運用ガイド](docs/operation-guide.md)、細かい仕様は D-文書（[ドキュメント一覧](docs/aka-radius_ドキュメント一覧_r77.md)）、管理API は [OpenAPI](docs/openapi/admin-api.yaml) にあります。
 
 ## 概要
 
@@ -13,6 +13,7 @@ EAP-AKA/AKA' の RADIUS サーバーです。
 Wi-Fi 認証 (WPA2/WPA3-Enterprise) 向けの RADIUS 認証・課金機能と、管理API を提供します。
 
 - フル認証（認証ベクターを取得先から取る）に加えて、設定すれば、**仮名**（無線の区間に IMSI が流れる回数を減らす。RFC 4187 §4.1）と**高速再認証**（認証ベクターを取らずに、前のフル認証の鍵で認証し直す。RFC 4187 §5、RFC 9048）を使えます。既定では使いません（下の「仮名と高速再認証」）。
+- Access-Accept に **Chargeable-User-Identity**（CUI。RFC 4372）を返せます。NAS が求めたときに、加入者ごとの設定で、期間ごとに変わる値（鍵から作る）か、決めた固定の値を返します（下の「Chargeable-User-Identity（CUI）」）。ローミングの連合の受け口や属性は対象外です。
 - EAP-SIM、公開鍵で暗号化された永続 ID（受けたら拒否します）、EAP-Nak による方式の切り替え、CoA / Disconnect などは対象外です（設計概要 §2）。
 
 ## アーキテクチャ
@@ -21,9 +22,9 @@ Wi-Fi 認証 (WPA2/WPA3-Enterprise) 向けの RADIUS 認証・課金機能と、
 
 | サービス（サブコマンド） | 役割 | ポート |
 |---|---|---|
-| **auth** | RADIUS 認証 + EAP-AKA/AKA' ステートマシン制御。IMSI ごとの取得先から、認証ベクターを mTLS で 1 つずつ取る（取得先ごとに接続と遮断器を持つ）。設定すれば、仮名と再認証 ID を端末に渡し、仮名でのフル認証と高速再認証を受ける | UDP 1812 |
-| **acct** | RADIUS 課金 (Accounting)。累計からの増分で、IMSI・テナント・日（日本時間）ごとの利用の集計を作る。User-Name が仮名のときは鍵で IMSI に戻す。セッションの索引の掃除 | UDP 1813 |
-| **admin** | 管理API 2.1.0（`/admin/v2`。加入者（状態・取得先・認可ポリシーのルール、高速再認証の文脈を消す口）、セッション、利用の集計、RADIUS クライアントと取得先の読み出し、ノードの状態、監査ログ）。aka-provisioner から mTLS で操作する。運用のコマンド（`client` など）もこのコンテナで使う | HTTPS 9444（既定 127.0.0.1 のみ） |
+| **auth** | RADIUS 認証 + EAP-AKA/AKA' ステートマシン制御。IMSI ごとの取得先から、認証ベクターを mTLS で 1 つずつ取る（取得先ごとに接続と遮断器を持つ）。設定すれば、仮名と再認証 ID を端末に渡し、仮名でのフル認証と高速再認証を受ける。Access-Accept に CUI を返す | UDP 1812 |
+| **acct** | RADIUS 課金 (Accounting)。累計からの増分で、IMSI・テナント・日（日本時間）ごとの利用の集計を作る。User-Name が仮名のときは鍵で IMSI に戻す。Accounting の CUI からも IMSI を決める。セッションの索引の掃除 | UDP 1813 |
+| **admin** | 管理API 2.2.0（`/admin/v2`。加入者（状態・取得先・認可ポリシーのルール・CUI の返し方、高速再認証の文脈を消す口）、CUI の値から加入者を引く口、セッション、利用の集計、RADIUS クライアントと取得先の読み出し、ノードの状態、監査ログ）。aka-provisioner から mTLS で操作する。運用のコマンド（`client` など）もこのコンテナで使う | HTTPS 9444（既定 127.0.0.1 のみ） |
 | **valkey** | データストア (加入者情報・セッション・高速再認証の文脈等。仮名の対応表は持たない) | 6379（127.0.0.1 のみ） |
 | **fluent-bit** | ログ収集・転送 | 24224（127.0.0.1 のみ） |
 | **取得先**（外部） | 認証ベクターを払い出すサーバー（[認証ベクターAPI の契約](https://github.com/oyaguma3/aka-mvpset/blob/main/docs/av-api-contract.md)。3GPP TS 29.503 Nudm_UEAU GenerateAv ベース。MVP では [aka-vecgen](https://github.com/oyaguma3/aka-vecgen)）。auth から mTLS で接続。取得先の登録簿（ファイル）に並べる | HTTPS（aka-vecgen は 8443） |
@@ -43,7 +44,7 @@ Wi-Fi 認証 (WPA2/WPA3-Enterprise) 向けの RADIUS 認証・課金機能と、
 
 ```
 aka-radius/
-├── cmd/aka-radius/         # コマンド（サーバー auth・acct・admin の振り分けと、運用のコマンド client・sources・pseudonym-key・reauth・admin-cert・fingerprint・healthcheck）
+├── cmd/aka-radius/         # コマンド（サーバー auth・acct・admin の振り分けと、運用のコマンド client・sources・pseudonym-key・reauth・cui-key・cui・admin-cert・fingerprint・healthcheck）
 ├── internal/
 │   ├── auth/               # RADIUS 認証サーバー（サブコマンド auth。auth/source が取得先の登録簿とクライアント）
 │   ├── acct/               # RADIUS 課金サーバー（サブコマンド acct）
@@ -54,6 +55,7 @@ aka-radius/
 │   ├── usage/              # 利用の集計（IMSI・テナント・日ごと）のキー、認証の成功（フル認証と高速再認証を別に）の足し込み、取り出し
 │   ├── pseudonym/          # 仮名（IMSI を鍵で暗号化した ID）を作る・戻す、鍵のファイルの読み込み、高速再認証の文脈の鍵を包む（auth と acct で共通）
 │   ├── reauth/             # 高速再認証の文脈（再認証 ID から引く鍵とカウンター）の Valkey 上のデータ（auth と admin で共通）
+│   ├── cui/                # Chargeable-User-Identity の回転の値を作る・戻す、鍵のファイルの読み込み（auth・acct・admin で共通）
 │   ├── clients/            # RADIUS クライアント（共有シークレットと刻印を信頼する印）の Valkey 上のデータ
 │   ├── audit/              # 監査ログ（Valkey の Stream と日ごとのファイル。admin とコマンドで共通）
 │   ├── health/             # ループバックの healthcheck の口（auth・acct・admin で共通）
@@ -68,6 +70,7 @@ aka-radius/
 │   ├── .env.example        # 環境変数テンプレート
 │   ├── sources/            # 取得先の登録簿と証明書の配置先（例の sources.example.json のほかは .gitignore 対象）
 │   ├── pseudonym/          # 仮名の鍵のファイル keys の配置先（使う設定にするときに作る。中身は .gitignore 対象）
+│   ├── cui/                # CUI の鍵のファイル keys の配置先（回転の値を返すときに作る。中身は .gitignore 対象）
 │   ├── certs/              # 管理API のサーバー証明書の配置先（certs/admin/。中身は .gitignore 対象）
 │   ├── secrets/            # 管理クライアントのピンのファイル（作業で作る。.gitignore 対象）
 │   ├── audit/              # 監査ログの日ごとのファイル（admin が書く。.gitignore 対象）
@@ -131,6 +134,8 @@ compose の `.env` に書く変数です。アプリが読む環境変数（`RAD
 | `RADIUS_IDENTITY_ISSUE` | No | フル認証のときに端末に渡す次の ID。`none`（渡さない）・`pseudonym`（仮名だけ）・`reauth`（再認証 ID だけ。高速再認証）・`both` (デフォルト: `none`。auth。`none` 以外では鍵のファイル `deployments/pseudonym/keys` が要る) |
 | `RADIUS_PSEUDONYM_MAX_AGE` | No | 仮名の期限 (デフォルト: `0` = 期限なし。鍵で戻せる仮名は、発行からの時間によらず受ける。時間（〜`87600h`）を決めると、過ぎた仮名を受けたときに永続 ID を求める。auth) |
 | `RADIUS_REAUTH_MAX_COUNT`・`RADIUS_REAUTH_MAX_AGE` | No | 1 回のフル認証の後に続けて行える高速再認証の回数と、フル認証からの期限 (デフォルト: `32` と `24h`。どちらかを超えたらフル認証になる。auth) |
+| `RADIUS_CUI` | No | Access-Accept に Chargeable-User-Identity（CUI）を返す条件。`off`（返さない）・`requested`（Access-Request に CUI が付いていたときだけ）・`always`（求められていなくても返す） (デフォルト: `requested`。auth。回転か固定かは加入者ごとの設定。回転の値を返すには鍵のファイル `deployments/cui/keys` が要る。なくても起動する) |
+| `RADIUS_CUI_PERIOD` | No | 回転の CUI の値が変わる間隔 (デフォルト: `24h`。`2h`〜`744h` で 1 時間の倍数。区切りは日本時間にそろえる。auth と admin に同じ値を渡す) |
 | `RADIUS_REQUEST_TIMEOUT` | No | 要求 1 つの処理の期限 (デフォルト: `4s`。auth・acct) |
 | `RADIUS_MAX_INFLIGHT` | No | 同時に処理する要求の上限 (デフォルト: `256`。超えた要求は応えずに捨てる。auth・acct) |
 | `RADIUS_LOG_LEVEL` | No | ログレベル (`DEBUG` / `INFO` / `WARN` / `ERROR`、デフォルト: `INFO`) |
@@ -151,11 +156,12 @@ compose の `.env` に書く変数です。アプリが読む環境変数（`RAD
 | サブコマンド | 環境変数 |
 |---|---|
 | 共通（auth・acct・admin） | `RADIUS_VALKEY_HOST`（既定 `valkey`）、`RADIUS_VALKEY_PORT`（既定 `6379`）、`RADIUS_VALKEY_PASSWORD`（必須）、`RADIUS_LOG_LEVEL`、`RADIUS_LOG_MASK_IMSI`、`RADIUS_HEALTH_ADDR`（healthcheck の口。既定 `127.0.0.1:9090`） |
-| auth | `RADIUS_AUTH_LISTEN_ADDR`（既定 `:1812`）、`RADIUS_FALLBACK_SECRET`、`RADIUS_EAP_AKA_PRIME_NETWORK_NAME`（既定 `WLAN`。EAP-AKA' の `anId` と AT_KDF_INPUT）、`RADIUS_SOURCES_FILE`（既定 `/etc/aka-radius/sources/sources.json`）、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`、`RADIUS_REQUEST_TIMEOUT`、`RADIUS_MAX_INFLIGHT`、`RADIUS_IDENTITY_ISSUE`（既定 `none`）、`RADIUS_PSEUDONYM_KEYS_FILE`（仮名の鍵のファイル。既定 `/etc/aka-radius/pseudonym/keys`）、`RADIUS_PSEUDONYM_MAX_AGE`（既定 `0` = 期限なし）、`RADIUS_REAUTH_MAX_COUNT`（既定 `32`）、`RADIUS_REAUTH_MAX_AGE`（既定 `24h`） |
-| acct | `RADIUS_ACCT_LISTEN_ADDR`（既定 `:1813`）、`RADIUS_FALLBACK_SECRET`、`RADIUS_REQUEST_TIMEOUT`、`RADIUS_MAX_INFLIGHT`、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`、`RADIUS_PSEUDONYM_KEYS_FILE`（auth と同じ鍵のファイル。User-Name が仮名の Accounting の IMSI を決める。なくても起動する） |
-| admin | `RADIUS_ADMIN_LISTEN_ADDR`（既定 `:9444`）、`RADIUS_ADMIN_TLS_CERT`・`RADIUS_ADMIN_TLS_KEY`（既定 `/certs/server.pem`・`/certs/server.key`）、`RADIUS_ADMIN_CLIENTS_FILE`（既定 `/run/secrets/admin-clients`）、`RADIUS_ADMIN_NODE_NAME`、`RADIUS_AUDIT_DIR`（既定 `/var/lib/aka-radius/audit`）・`RADIUS_AUDIT_RETENTION_DAYS`・`RADIUS_AUDIT_MAX_LEN`、`RADIUS_SOURCES_FILE`（auth と同じ登録簿を読み取り専用で読む）、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`（`/status` に出す） |
-| コマンド（client・admin-cert・reauth clear） | 共通の Valkey の変数と、監査ログの `RADIUS_AUDIT_*`（admin のコンテナで動かせば compose の値を使う） |
+| auth | `RADIUS_AUTH_LISTEN_ADDR`（既定 `:1812`）、`RADIUS_FALLBACK_SECRET`、`RADIUS_EAP_AKA_PRIME_NETWORK_NAME`（既定 `WLAN`。EAP-AKA' の `anId` と AT_KDF_INPUT）、`RADIUS_SOURCES_FILE`（既定 `/etc/aka-radius/sources/sources.json`）、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`、`RADIUS_REQUEST_TIMEOUT`、`RADIUS_MAX_INFLIGHT`、`RADIUS_IDENTITY_ISSUE`（既定 `none`）、`RADIUS_PSEUDONYM_KEYS_FILE`（仮名の鍵のファイル。既定 `/etc/aka-radius/pseudonym/keys`）、`RADIUS_PSEUDONYM_MAX_AGE`（既定 `0` = 期限なし）、`RADIUS_REAUTH_MAX_COUNT`（既定 `32`）、`RADIUS_REAUTH_MAX_AGE`（既定 `24h`）、`RADIUS_CUI`（既定 `requested`）、`RADIUS_CUI_PERIOD`（既定 `24h`）、`RADIUS_CUI_KEYS_FILE`（CUI の鍵のファイル。既定 `/etc/aka-radius/cui/keys`。なくても起動する） |
+| acct | `RADIUS_ACCT_LISTEN_ADDR`（既定 `:1813`）、`RADIUS_FALLBACK_SECRET`、`RADIUS_REQUEST_TIMEOUT`、`RADIUS_MAX_INFLIGHT`、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`、`RADIUS_PSEUDONYM_KEYS_FILE`（auth と同じ鍵のファイル。User-Name が仮名の Accounting の IMSI を決める。なくても起動する）、`RADIUS_CUI_KEYS_FILE`（auth と同じ CUI の鍵のファイル。回転の CUI から Accounting の IMSI を決める。なくても起動する） |
+| admin | `RADIUS_ADMIN_LISTEN_ADDR`（既定 `:9444`）、`RADIUS_ADMIN_TLS_CERT`・`RADIUS_ADMIN_TLS_KEY`（既定 `/certs/server.pem`・`/certs/server.key`）、`RADIUS_ADMIN_CLIENTS_FILE`（既定 `/run/secrets/admin-clients`）、`RADIUS_ADMIN_NODE_NAME`、`RADIUS_AUDIT_DIR`（既定 `/var/lib/aka-radius/audit`）・`RADIUS_AUDIT_RETENTION_DAYS`・`RADIUS_AUDIT_MAX_LEN`、`RADIUS_SOURCES_FILE`（auth と同じ登録簿を読み取り専用で読む）、`RADIUS_STAMP_VENDOR_ID`・`RADIUS_STAMP_VENDOR_TYPE`（`/status` に出す）、`RADIUS_CUI_KEYS_FILE`・`RADIUS_CUI_PERIOD`（auth と同じ鍵のファイルと期間。加入者の今の回転の値を出し、値から加入者を引く。鍵のファイルはなくても起動する） |
+| コマンド（client・admin-cert・reauth clear・cui decode） | 共通の Valkey の変数と、監査ログの `RADIUS_AUDIT_*`（admin のコンテナで動かせば compose の値を使う）。`cui decode` は `RADIUS_CUI_KEYS_FILE` も読む |
 | コマンド（pseudonym-key check） | `RADIUS_PSEUDONYM_KEYS_FILE`（auth のコンテナで動かせば compose の値を使う。`-file` でも渡せる） |
+| コマンド（cui-key check） | `RADIUS_CUI_KEYS_FILE`（auth のコンテナで動かせば compose の値を使う。`-file` でも渡せる） |
 
 ### 取得先の登録簿
 
@@ -194,7 +200,7 @@ docker compose -f docker-compose.yml -f docker-compose.aka-av.yml up -d
 
 ### 加入者と認可
 
-加入者は管理API（`/admin/v2/subscribers`）で登録します（MVP では aka-ossbss の画面から aka-provisioner を通して）。加入者は、状態（`active` / `inactive` / `terminated`）、認証ベクターの取得先（`sourceId`）、認可ポリシーのルール（`rules`）を持ちます。
+加入者は管理API（`/admin/v2/subscribers`）で登録します（MVP では aka-ossbss の画面から aka-provisioner を通して）。加入者は、状態（`active` / `inactive` / `terminated`）、認証ベクターの取得先（`sourceId`）、認可ポリシーのルール（`rules`）、Chargeable-User-Identity の返し方（`cui`。登録の後に `PATCH` で決める。下の「Chargeable-User-Identity（CUI）」）を持ちます。
 
 ```json
 {"imsi":"440100123456789","state":"active","sourceId":"vecgen",
@@ -237,6 +243,38 @@ docker compose up -d --force-recreate auth acct
 - 加入者 1 人だけ次の認証をフル認証にしたいときは、`docker compose exec admin aka-radius reauth clear -imsi <IMSI> -operator <操作した人>` で文脈を消します（状態は変わりません。文脈がなくても成功で終わります）。
 - 鍵の入れ替え、保管、止め方、加入者を止めたときの効き方、読めない仮名を受けたときの端末の動き、ログの見方は[運用ガイド](docs/operation-guide.md)の 13 章にあります。
 
+### Chargeable-User-Identity（CUI）
+
+auth は、Access-Accept に Chargeable-User-Identity（RFC 4372）を返します（設計概要 §8.7）。返す条件は `RADIUS_CUI`（既定 `requested` = Access-Request に CUI が付いていたときだけ）、値は加入者ごとの設定 `cui` で決まります。
+
+- `rotate`（既定。設定をしていない加入者もこれ）: 期間（`RADIUS_CUI_PERIOD`、既定 24 時間）ごとに変わる 23 文字の値（先頭が `~`）を、CUI の鍵から作ります。テナントと Operator-Name（RFC 5580）の組ごとに別の値になります。「値 → IMSI」の対応表は持たず、鍵で戻します。
+- `fixed`: 決めた値（1〜64 文字。英数字と `.` `_` `-` `@`）をそのまま返します。鍵は要りません。値は AP と Accounting に流れるので、秘密を入れません。設定は `PATCH /admin/v2/subscribers/{imsi}` の `{"cui":{"mode":"fixed","value":"alice@example.com"}}`（回転に戻すのは `{"cui":{"mode":"rotate"}}`）。
+- 鍵のファイル `deployments/cui/keys`（形は仮名の鍵のファイルと同じ。別のファイル）を auth・acct・admin が読みます。**なくても起動します**（回転の加入者には CUI を返さず、固定の加入者には返します）。鍵そのものなので git に入れず、Valkey のバックアップとは別に保管します。失うと、それまでの回転の値から加入者を調べられなくなります。
+- 値から加入者を調べるのは、管理API の `GET /admin/v2/cui/lookup?cui=…[&operatorName=…]` か、下のコマンド `cui decode` です。
+
+| コマンド | 内容 |
+|---|---|
+| `aka-radius cui-key gen -indicator <0〜15>` | CUI の鍵のファイルに足す 1 行（新しい鍵）を標準出力に書く。画面に出さず、ファイルに直接足す |
+| `aka-radius cui-key check [-file <パス>]` | CUI の鍵のファイルを読み、鍵の数と値を作るのに使う鍵の印を書く（鍵の値は書かない）。`SIGHUP` の前に確かめる |
+| `aka-radius cui decode -cui <値> -operator <名前> -reason <理由> [-operator-name <Operator-Name>]` | CUI の値から加入者を引く（回転の値は IMSI・期間・範囲、固定の値は今その値を持つ加入者）。admin のコンテナで動かす。操作者と理由が必須で、監査ログ（`cui.decode`）に残る |
+
+```bash
+cd deployments
+# CUI の鍵のファイルを作る（先に空のファイルを 600 で作り、鍵を画面に出さずに足す）
+mkdir -p cui
+( umask 077; touch cui/keys )
+docker compose run --rm --no-deps -T auth cui-key gen -indicator 1 >> cui/keys
+sudo chown 65532:65532 cui/keys                # コンテナ（UID 65532）が読めるようにする
+docker compose run --rm --no-deps -T auth cui-key check
+
+# auth・acct・admin に読ませる（SIGHUP。後の up -d は「手で止めた」の印を消すため）
+docker compose kill -s HUP auth acct admin
+docker compose up -d auth acct admin
+```
+
+- 鍵を足すと、その時から回転の値が全部変わります。前の鍵の行は、前の値を戻すために残します（13 か月は消しません）。
+- 設定、加入者ごとの設定、値から加入者を調べる手順、鍵の保管、Accounting、ログの見方は[運用ガイド](docs/operation-guide.md)の 14 章にあります。
+
 ### RADIUS クライアント
 
 RADIUS クライアント（エッジのトンネルの IP、名前、共有シークレット、「刻印を信頼する」の印）は、admin のコンテナのコマンドで管理します（設計概要 §12）。エッジを足すときに、WireGuard のピアの設定と一緒に行います。auth・acct はパケットのたびに Valkey を引くので、変更はすぐに効きます（読み直しは要りません）。
@@ -273,7 +311,7 @@ aka-provisioner から加入者を操作する API です（設計概要 §11）
 
 各コンテナの healthcheck は、ループバックの口（`127.0.0.1:9090`。Valkey に届くか）を `aka-radius healthcheck` で確かめます。
 
-API 仕様は [docs/openapi/admin-api.yaml](docs/openapi/admin-api.yaml)（2.1.0、`/admin/v2`）を参照してください。2.1.0 は、2.0.0 に高速再認証のための口と項目（`DELETE /subscribers/{imsi}/reauth`、`/status` の `reauthContextCount`、`/usage` の `reauthOk`）を足した版で、2.0.0 の呼び出し側はそのまま動きます。本PoC の Provisioning API（`/admin/v1`）は段階 2-3 でなくしました（OpenAPI は段階 2-6 で廃止しました。管理API の方針は D-13 管理API 詳細設計書）。
+API 仕様は [docs/openapi/admin-api.yaml](docs/openapi/admin-api.yaml)（2.2.0、`/admin/v2`）を参照してください。2.1.0 は、2.0.0 に高速再認証のための口と項目（`DELETE /subscribers/{imsi}/reauth`、`/status` の `reauthContextCount`、`/usage` の `reauthOk`）を足した版、2.2.0 は、CUI のための口と項目（加入者の `cui`、`GET /cui/lookup`、セッションの `cui`・`operatorName`、`/status` の `cuiKeyCount`）を足した版で、どちらも前の版の呼び出し側はそのまま動きます。本PoC の Provisioning API（`/admin/v1`）は段階 2-3 でなくしました（OpenAPI は段階 2-6 で廃止しました。管理API の方針は D-13 管理API 詳細設計書）。
 
 ## テスト実行
 
@@ -295,10 +333,10 @@ go test ./internal/auth/...
 
 | 文書 | 内容 |
 |---|---|
-| [運用ガイド](docs/operation-guide.md) | 導入、aka-vecgen とつなぐ、エッジ、管理API、加入者と認可、証明書、公開範囲、ログと監査ログ、バックアップ、障害時の確かめ、仮名と高速再認証（鍵のファイル、入れ替え、止め方） |
-| [設計概要](docs/design-overview.md) | MVP の決定事項と、段階 2 の各手順・仮名と高速再認証で決めたことの記録 |
-| [ドキュメント一覧](docs/aka-radius_ドキュメント一覧_r76.md) | D-文書（設計・ログ・エラー処理・インフラ・各サーバーの詳細設計など）と、廃止した文書 |
-| [管理API（OpenAPI）](docs/openapi/admin-api.yaml) | 管理API 2.1.0 |
+| [運用ガイド](docs/operation-guide.md) | 導入、aka-vecgen とつなぐ、エッジ、管理API、加入者と認可、証明書、公開範囲、ログと監査ログ、バックアップ、障害時の確かめ、仮名と高速再認証（鍵のファイル、入れ替え、止め方）、Chargeable-User-Identity（設定、鍵のファイル、値から加入者を調べる） |
+| [設計概要](docs/design-overview.md) | MVP の決定事項と、段階 2 の各手順・仮名と高速再認証・Chargeable-User-Identity で決めたことの記録 |
+| [ドキュメント一覧](docs/aka-radius_ドキュメント一覧_r77.md) | D-文書（設計・ログ・エラー処理・インフラ・各サーバーの詳細設計など）と、廃止した文書 |
+| [管理API（OpenAPI）](docs/openapi/admin-api.yaml) | 管理API 2.2.0 |
 
 ## ライセンス
 

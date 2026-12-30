@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oyaguma3/aka-radius/internal/auth/source"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 )
 
@@ -38,8 +39,26 @@ type subscriberJSON struct {
 	StateChangedAt time.Time         `json:"stateChangedAt"`
 	SourceID       string            `json:"sourceId"`
 	Rules          []subscriber.Rule `json:"rules"`
+	CUI            cuiJSON           `json:"cui"`
 	CreatedAt      time.Time         `json:"createdAt"`
 	UpdatedAt      time.Time         `json:"updatedAt"`
+}
+
+// cuiJSON は加入者の Chargeable-User-Identity の設定（MVP の設計概要 §8.7）。
+// Mode は rotate か fixed。Value は fixed のときの値。
+// Current・CurrentUntil は rotate のときの今の値と、その値が変わる時刻。Operator-Name のない要求に返す値で、
+// ルールのテナントが 1 つに決まり、CUI の鍵があるときだけ返す（Operator-Name の付いた要求には別の値を返す）。
+type cuiJSON struct {
+	Mode         string     `json:"mode"`
+	Value        string     `json:"value,omitzero"`
+	Current      string     `json:"current,omitzero"`
+	CurrentUntil *time.Time `json:"currentUntil,omitzero"`
+}
+
+// cuiPatchJSON は PATCH の cui（項目の有無を見分けるためにポインター）。
+type cuiPatchJSON struct {
+	Mode  *string `json:"mode"`
+	Value *string `json:"value"`
 }
 
 // ruleJSON は要求のルール（項目の有無を見分けるためにポインター）。
@@ -73,7 +92,7 @@ type subscriberListJSON struct {
 	NextCursor string           `json:"nextCursor,omitempty"`
 }
 
-func toSubscriberJSON(sub subscriber.Subscriber) subscriberJSON {
+func (h *Handler) toSubscriberJSON(sub subscriber.Subscriber) subscriberJSON {
 	rules := sub.Rules
 	if rules == nil {
 		rules = []subscriber.Rule{}
@@ -84,9 +103,34 @@ func toSubscriberJSON(sub subscriber.Subscriber) subscriberJSON {
 		StateChangedAt: sub.StateChangedAt,
 		SourceID:       sub.SourceID,
 		Rules:          rules,
+		CUI:            h.cuiOf(sub),
 		CreatedAt:      sub.CreatedAt,
 		UpdatedAt:      sub.UpdatedAt,
 	}
+}
+
+// cuiOf は加入者の CUI の設定と、rotate のときの今の値を返す。
+func (h *Handler) cuiOf(sub subscriber.Subscriber) cuiJSON {
+	if sub.CUI.Mode == subscriber.CUIFixed {
+		return cuiJSON{Mode: string(subscriber.CUIFixed), Value: sub.CUI.Value}
+	}
+	out := cuiJSON{Mode: string(subscriber.CUIRotate)}
+	keys := h.CUIKeys.Current()
+	tenants := sub.Tenants()
+	if keys == nil || len(tenants) != 1 || !cui.ValidPeriod(h.CUIPeriod) {
+		return out
+	}
+	now := time.Now()
+	if h.Now != nil {
+		now = h.Now()
+	}
+	v, period, err := keys.Rotating(sub.IMSI, cui.Scope{TenantID: tenants[0]}, now, h.CUIPeriod)
+	if err != nil {
+		return out
+	}
+	until := period.End()
+	out.Current, out.CurrentUntil = v, &until
+	return out
 }
 
 // subscriberState は監査ログに残す加入者の内容。
@@ -94,10 +138,38 @@ type subscriberState struct {
 	State    string            `json:"state"`
 	SourceID string            `json:"sourceId"`
 	Rules    []subscriber.Rule `json:"rules"`
+	CUI      subscriber.CUI    `json:"cui"`
 }
 
 func stateOf(sub subscriber.Subscriber) subscriberState {
-	return subscriberState{State: string(sub.State), SourceID: sub.SourceID, Rules: sub.Rules}
+	return subscriberState{State: string(sub.State), SourceID: sub.SourceID, Rules: sub.Rules, CUI: sub.CUI}
+}
+
+// parseCUI は PATCH の cui を確かめて返す。mode は rotate か fixed。fixed なら value（1〜64 文字。英数字と . _ - @）が要り、
+// rotate なら value は書けない。誤りは v に記録して nil を返す。
+func parseCUI(in cuiPatchJSON, v *validation) *subscriber.CUI {
+	bad := func(name, reason string) *subscriber.CUI {
+		v.optional = append(v.optional, invalidParam{name, reason})
+		return nil
+	}
+	switch {
+	case in.Mode == nil:
+		return bad("cui.mode", "is required")
+	case *in.Mode == string(subscriber.CUIRotate):
+		if in.Value != nil {
+			return bad("cui.value", "must not be given when mode is rotate")
+		}
+		return &subscriber.CUI{Mode: subscriber.CUIRotate}
+	case *in.Mode == string(subscriber.CUIFixed):
+		if in.Value == nil {
+			return bad("cui.value", "is required when mode is fixed")
+		}
+		if !cui.ValidFixed(*in.Value) {
+			return bad("cui.value", fmt.Sprintf("must be 1 to %d characters of A-Z, a-z, 0-9 and . _ - @", cui.MaxFixedLength))
+		}
+		return &subscriber.CUI{Mode: subscriber.CUIFixed, Value: *in.Value}
+	}
+	return bad("cui.mode", "must be rotate or fixed")
 }
 
 // maxReasonLen は状態の変更の理由の文字数の上限。
@@ -231,7 +303,7 @@ func (h *Handler) listSubscribers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := subscriberListJSON{Items: make([]subscriberJSON, len(page.Items)), Total: page.Total, NextCursor: page.NextCursor}
 	for i, sub := range page.Items {
-		out.Items[i] = toSubscriberJSON(sub)
+		out.Items[i] = h.toSubscriberJSON(sub)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -293,6 +365,8 @@ func (h *Handler) createSubscriber(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
+	// 登録では CUI の設定を受けない（rotate で始まる）。監査ログにも、その設定を残す
+	sub.CUI = subscriber.CUI{Mode: subscriber.CUIRotate}
 	h.audit(r, "subscriber.create", sub.IMSI, stateOf(sub))
 
 	created, err := h.Subs.Get(r.Context(), sub.IMSI)
@@ -301,7 +375,7 @@ func (h *Handler) createSubscriber(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", "/admin/v2/subscribers/"+sub.IMSI)
-	writeJSON(w, http.StatusCreated, toSubscriberJSON(created))
+	writeJSON(w, http.StatusCreated, h.toSubscriberJSON(created))
 }
 
 // loadSubscriber はパスの IMSI の加入者を読む。見つからなければ 404 を書き込んで false を返す。
@@ -325,7 +399,7 @@ func (h *Handler) loadSubscriber(w http.ResponseWriter, r *http.Request) (subscr
 
 func (h *Handler) getSubscriber(w http.ResponseWriter, r *http.Request) {
 	if sub, ok := h.loadSubscriber(w, r); ok {
-		writeJSON(w, http.StatusOK, toSubscriberJSON(sub))
+		writeJSON(w, http.StatusOK, h.toSubscriberJSON(sub))
 	}
 }
 
@@ -362,6 +436,9 @@ func (h *Handler) updateSubscriber(w http.ResponseWriter, r *http.Request) {
 			patch.Rules = &parsed
 		}
 	}
+	if c := patchField[cuiPatchJSON](fields, "cui", &v); c != nil {
+		patch.CUI = parseCUI(*c, &v)
+	}
 	rejectUnknown(fields, &v)
 	if p := v.problem(); p != nil {
 		p.write(w)
@@ -395,9 +472,13 @@ func (h *Handler) updateSubscriber(w http.ResponseWriter, r *http.Request) {
 	if patch.Rules != nil {
 		detail["rules"] = change{before.Rules, *patch.Rules}
 	}
+	if patch.CUI != nil {
+		// 固定の値の前後を残す（前の値で調べられるように。MVP の設計概要 §8.7）
+		detail["cui"] = change{before.CUI, *patch.CUI}
+	}
 	h.audit(r, "subscriber.update", before.IMSI, detail)
 	if after, ok := h.loadSubscriber(w, r); ok {
-		writeJSON(w, http.StatusOK, toSubscriberJSON(after))
+		writeJSON(w, http.StatusOK, h.toSubscriberJSON(after))
 	}
 }
 
@@ -473,7 +554,7 @@ func (h *Handler) setSubscriberState(w http.ResponseWriter, r *http.Request) {
 	}
 	h.audit(r, "subscriber.state", imsi, detail)
 	if after, ok := h.loadSubscriber(w, r); ok {
-		writeJSON(w, http.StatusOK, toSubscriberJSON(after))
+		writeJSON(w, http.StatusOK, h.toSubscriberJSON(after))
 	}
 }
 
@@ -538,7 +619,7 @@ func (h *Handler) reinstateSubscriber(w http.ResponseWriter, r *http.Request) {
 	}
 	h.audit(r, "subscriber.reinstate", imsi, map[string]any{"state": change{from, subscriber.StateInactive}, "reason": reason})
 	if after, ok := h.loadSubscriber(w, r); ok {
-		writeJSON(w, http.StatusOK, toSubscriberJSON(after))
+		writeJSON(w, http.StatusOK, h.toSubscriberJSON(after))
 	}
 }
 
@@ -594,7 +675,7 @@ func (h *Handler) batchGetSubscribers(w http.ResponseWriter, r *http.Request) {
 	out := batchGetResultJSON{Items: []subscriberJSON{}, NotFound: []string{}}
 	for _, imsi := range imsis {
 		if sub, ok := found[imsi]; ok {
-			out.Items = append(out.Items, toSubscriberJSON(sub))
+			out.Items = append(out.Items, h.toSubscriberJSON(sub))
 		} else {
 			out.NotFound = append(out.NotFound, imsi)
 		}

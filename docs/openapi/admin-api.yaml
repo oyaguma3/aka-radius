@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: aka-radius 管理API
-  version: 2.1.0
+  version: 2.2.0
   description: |
     加入者（状態・認証ベクターの取得先・認可ポリシーのルール）を操作し、ノードの状態と監査ログを読み出す API。
     MVP セットでは、管理クライアントは aka-provisioner だけ（設計概要 §11）。
@@ -33,6 +33,17 @@ info:
       状態・ルール・取得先の変更と削除では、aka-radius が自分で文脈を消す（この口を呼ばなくてよい）。
     - `/usage` に、高速再認証の成功の回数（`reauthOk`）を足した。`authOk` はフル認証の成功だけを数える。
     - `/status` に、高速再認証の文脈のある加入者の数（`reauthContextCount`）を足した。
+
+    2.2.0（Chargeable-User-Identity（CUI。RFC 4372）。項目と口を足しただけで、2.1.0 の呼び出し側はそのまま動く。設計概要 §8.7）:
+    - 加入者に、CUI の返し方 `cui` を足した（`mode` は `rotate`（既定）か `fixed`。`fixed` なら値 `value`、
+      `rotate` なら今の値 `current` と変わる時刻 `currentUntil`）。変更は `PATCH /subscribers/{imsi}` の `cui` で行う
+      （登録では受けない。登録した加入者は `rotate` で始まる）。`cui` だけの変更では、高速再認証の文脈を消さない。
+    - CUI の値から加入者を引く `GET /cui/lookup` を足した（回転の値は鍵で戻し、固定の値は今その値を持つ加入者を返す）。
+    - セッションに、Access-Accept で返した CUI（`cui`）と Access-Request の Operator-Name（`operatorName`）を足した。
+    - `/status` に、管理API が読んだ CUI の鍵の数（`cuiKeyCount`）を足した。
+    - 監査ログの `subscriber.update` の `detail` に `cui`（前後の値）、`subscriber.create`・`subscriber.delete` の `detail` に `cui` を足した
+      （登録の `cui` は `{"mode":"rotate"}`）。
+      ノードの上のコマンド `aka-radius cui decode` は `cui.decode` として残る。
 
     認証:
     - mTLS 必須。管理クライアントのピンのファイル（`RADIUS_ADMIN_CLIENTS_FILE`）に書いた証明書（SHA-256 のフィンガープリント）だけを
@@ -69,6 +80,8 @@ tags:
     description: ノードの状態
   - name: subscribers
     description: 加入者
+  - name: cui
+    description: Chargeable-User-Identity（CUI）の値から加入者を引く
   - name: sessions
     description: セッションと利用の集計
   - name: config
@@ -139,6 +152,8 @@ paths:
       operationId: createSubscriber
       description: |
         `sourceId` は取得先の登録簿にある ID でなければならない（なければ 400 の `UNKNOWN_SOURCE`）。
+        CUI の返し方（`cui`）は登録では受けない（指定すると 400 の `INVALID_MSG_FORMAT`）。登録した加入者は `rotate` で始まり、
+        `PATCH /subscribers/{imsi}` で変える。
       requestBody:
         required: true
         content:
@@ -206,17 +221,38 @@ paths:
         指定した項目だけを変更する（JSON Merge Patch）。`rules` を指定した場合は、配列全体を置き換える。
         状態（`state`）は変えられない（指定すると 400 の `OPTIONAL_IE_INCORRECT`）。
         `terminated` の加入者は変更できない（409）。
+
+        `cui` を指定した場合は、CUI の返し方を置き換える（`{"mode":"rotate"}` か `{"mode":"fixed","value":"…"}`。
+        `mode` は必須。`fixed` には `value` が要り、`rotate` には `value` を書けない。`null`・未知の項目・形の違う値は
+        400 の `OPTIONAL_IE_INCORRECT`）。次の認証（高速再認証を含む）から効く。
+
+        `sourceId` か `rules` を指定した変更は、その加入者の高速再認証の文脈を消す（値が前と同じでも）。
+        `cui` だけの変更では消さない。
       requestBody:
         required: true
         content:
           application/merge-patch+json:
             schema:
               $ref: '#/components/schemas/SubscriberUpdate'
-            example:
+            examples:
               rules:
-                - tenantId: 42
-                  nasId: tenant42-ap-01
-                  ssids: [corp, guest]
+                summary: ルールを置き換える
+                value:
+                  rules:
+                    - tenantId: 42
+                      nasId: tenant42-ap-01
+                      ssids: [corp, guest]
+              cuiFixed:
+                summary: CUI を固定の値にする
+                value:
+                  cui:
+                    mode: fixed
+                    value: alice@example.com
+              cuiRotate:
+                summary: CUI を回転に戻す
+                value:
+                  cui:
+                    mode: rotate
       responses:
         '200':
           description: 変更後の加入者
@@ -242,7 +278,8 @@ paths:
       operationId: deleteSubscriber
       description: |
         `active` の加入者は削除できない（先に `inactive` か `terminated` にする）。
-        セッションは消さない（期限で消える）。削除時点の状態・取得先・ルールを監査ログに記録する。
+        セッションは消さない（期限で消える）。削除時点の状態・取得先・ルール・CUI の設定を監査ログに記録する
+        （削除した加入者の固定の CUI の値は、監査ログから調べる）。
       responses:
         '204':
           description: 削除した
@@ -385,6 +422,94 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BatchGetResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /cui/lookup:
+    parameters:
+      - $ref: '#/components/parameters/TraceId'
+    get:
+      tags: [cui]
+      summary: Chargeable-User-Identity の値から加入者を引く
+      operationId: lookupCui
+      description: |
+        Access-Accept で返した CUI の値から、加入者（IMSI）を引く（設計概要 §8.7）。値の種類は形で見分ける
+        （回転の値は `~` で始まる 23 文字。固定の値は `~` を使えない）。
+
+        - 回転の値（`kind` が `rotate`）: CUI の鍵で戻して、IMSI と、その値を返していた期間（`periodStart`・`periodEnd`）を返す。
+          過去の期間の値も、鍵のファイルにその鍵の行がある限り戻せる。削除した加入者の値も戻せる（`subscriberFound` が `false`）。
+          範囲（テナントと Operator-Name の組）は、加入者の今のルールのテナントと、要求の `operatorName` の組で確かめる。
+          合えば `scopeMatched` が `true` で、そのテナントを `tenantId` に返す。`false` になるのは、Operator-Name が違う
+          （付いていた値なのに `operatorName` を指定していない、など）、加入者のルールのテナントが変わった、加入者がもういない、のどれか。
+          管理API が鍵を読んでいなければ `keysLoaded` が `false` で、`items` は空。戻せない値（でたらめな値、鍵の行を消した値）も `items` は空。
+        - 固定の値（`kind` が `fixed`）: 今その値を持つ加入者を、IMSI の辞書順に 100 件まで返す（`total` はその値を持つ加入者の数。
+          同じ値を複数の加入者に付けられる。同じ値の加入者が 1,000 を超えるときは、どの 100 件かは決まらない）。
+          索引から引いた後に、加入者の今の設定（方式が `fixed` で、値がその値）を確かめる。索引に残っているだけの IMSI
+          （もういない加入者、値を変えた加入者）は `items` に入れず、`total` にも数えない。
+          前に付けていた値と、削除した加入者の値は引けない（監査ログから調べる）。
+
+        当たらなければ `items` は空で 200 を返す（404 ではない）。テナントでは絞らない（どのテナントの加入者かは、台帳を持つ呼び出し側が確かめる）。
+        読み出しなので、aka-radius の監査ログには残さない（利用者を特定する操作の記録は、呼び出し側が残す）。
+      parameters:
+        - name: cui
+          in: query
+          required: true
+          description: |
+            CUI の値。回転の値（`~` で始まる 23 文字）か、固定の値（1〜64 文字。英数字と `.` `_` `-` `@`）。
+            どちらの形でもなければ（ない・空を含む）400 の `INVALID_QUERY_PARAM`。`~` などはパーセント符号化して渡してよい。
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+          examples:
+            rotate:
+              summary: 回転の値
+              value: '~AbCdEfGhIjKlMnOpQrStUv'
+            fixed:
+              summary: 固定の値
+              value: alice@example.com
+        - name: operatorName
+          in: query
+          description: |
+            その値を受け取った相手の Operator-Name（RFC 5580。Access-Request に付いていた値）。回転の値の範囲を確かめるのに使う
+            （付いていなかったなら省く）。固定の値では使わない。印字できる ASCII（空白なし）の 1〜253 文字でなければ 400 の `INVALID_QUERY_PARAM`。
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: '^[\x21-\x7E]{1,253}$'
+            example: 1example.net
+      responses:
+        '200':
+          description: 当たった加入者（当たらなければ `items` は空）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CuiLookup'
+              examples:
+                rotate:
+                  summary: 回転の値
+                  value:
+                    kind: rotate
+                    keysLoaded: true
+                    items:
+                      - imsi: '440100123456789'
+                        periodStart: '2027-01-01T15:00:00Z'
+                        periodEnd: '2027-01-02T15:00:00Z'
+                        tenantId: 42
+                        scopeMatched: true
+                        subscriberFound: true
+                    total: 1
+                fixed:
+                  summary: 固定の値
+                  value:
+                    kind: fixed
+                    items:
+                      - imsi: '440100123456789'
+                      - imsi: '440100123456790'
+                    total: 2
         '400':
           $ref: '#/components/responses/BadRequest'
         '500':
@@ -676,7 +801,7 @@ components:
 
     Subscriber:
       type: object
-      required: [imsi, state, stateChangedAt, sourceId, rules, createdAt, updatedAt]
+      required: [imsi, state, stateChangedAt, sourceId, rules, cui, createdAt, updatedAt]
       properties:
         imsi:
           $ref: '#/components/schemas/Imsi'
@@ -690,12 +815,117 @@ components:
           $ref: '#/components/schemas/SourceId'
         rules:
           $ref: '#/components/schemas/Rules'
+        cui:
+          $ref: '#/components/schemas/Cui'
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+
+    CuiFixedValue:
+      type: string
+      pattern: '^[A-Za-z0-9._@-]{1,64}$'
+      description: |
+        固定の CUI の値（1〜64 文字。英数字と `.` `_` `-` `@`）。Access-Accept でそのまま返し、AP と Accounting に流れるので、秘密を入れない。
+        同じ値を複数の加入者に付けられる。
+      example: alice@example.com
+
+    Cui:
+      type: object
+      description: |
+        加入者の Chargeable-User-Identity（CUI）の返し方（設計概要 §8.7）。いつも返す（設定をしていない加入者は `rotate`）。
+        Access-Accept に CUI を付けるかどうかは、auth の設定 `RADIUS_CUI`（`off`・`requested`・`always`）で決まる。
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [rotate, fixed]
+          description: |
+            - `rotate`: 期間（`RADIUS_CUI_PERIOD`。既定 24 時間）ごとに変わる値を、CUI の鍵から作って返す。鍵がなければ CUI を返さない
+            - `fixed`: `value` をそのまま返す（鍵は要らない）
+        value:
+          allOf:
+            - $ref: '#/components/schemas/CuiFixedValue'
+          description: 固定の値。`mode` が `fixed` のときだけ返す。
+        current:
+          type: string
+          description: |
+            `mode` が `rotate` のときの今の値（`~` で始まる 23 文字）。Operator-Name のない Access-Request に返す値
+            （Operator-Name の付いた要求には、別の値を返す）。加入者のルールのテナントが 1 つに決まり、管理API が CUI の鍵を読んでいるときだけ返す。
+          example: '~AbCdEfGhIjKlMnOpQrStUv'
+        currentUntil:
+          type: string
+          format: date-time
+          description: '`current` が変わる時刻（今の期間の終わり）。`current` と一緒に返す。値が実際に変わるのは、この時刻より後の最初の認証から。'
+
+    CuiUpdate:
+      type: object
+      description: |
+        CUI の返し方の変更。`{"mode":"rotate"}` か `{"mode":"fixed","value":"…"}`。
+      required: [mode]
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [rotate, fixed]
+        value:
+          allOf:
+            - $ref: '#/components/schemas/CuiFixedValue'
+          description: '`mode` が `fixed` のときは必須。`rotate` のときは書けない。'
+
+    CuiLookupItem:
+      type: object
+      required: [imsi]
+      properties:
+        imsi:
+          $ref: '#/components/schemas/Imsi'
+        periodStart:
+          type: string
+          format: date-time
+          description: 回転の値のときだけ返す。その値を返していた期間の始まり（この時刻以上）。
+        periodEnd:
+          type: string
+          format: date-time
+          description: 回転の値のときだけ返す。その値を返していた期間の終わり（この時刻より前）。
+        tenantId:
+          type: integer
+          format: int64
+          description: |
+            回転の値で、範囲を確かめられたとき（`scopeMatched` が `true`）だけ返す。その値を作った範囲のテナント
+            （加入者のルールのテナントのうち、要求の `operatorName` との組が値の範囲に合ったもの）。
+        scopeMatched:
+          type: boolean
+          description: |
+            回転の値のときだけ返す。範囲（テナントと Operator-Name の組）を確かめられたか。`false` でも、IMSI と期間は鍵で戻した値で正しい。
+        subscriberFound:
+          type: boolean
+          description: 回転の値のときだけ返す。その IMSI の加入者が今いるか（削除した加入者の値も戻せる）。
+
+    CuiLookup:
+      type: object
+      required: [kind, items, total]
+      properties:
+        kind:
+          type: string
+          enum: [rotate, fixed]
+          description: 値の種類。形で見分ける（回転の値は `~` で始まる 23 文字）。
+        keysLoaded:
+          type: boolean
+          description: 回転の値のときだけ返す。回転の値を戻す鍵を、管理API が読んでいるか（`false` なら戻せず、`items` は空）。
+        items:
+          type: array
+          description: 当たった加入者。回転の値は 0 件か 1 件。固定の値は IMSI の辞書順に 100 件まで。
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CuiLookupItem'
+        total:
+          type: integer
+          format: int64
+          description: |
+            当たった加入者の数（固定の値で 100 を超えるときは、`items` より多い）。
+            固定の値では、加入者の今の設定で確かめた後の数（今その値を持つ加入者だけを数える）。
 
     SubscriberCreate:
       type: object
@@ -722,6 +952,8 @@ components:
           $ref: '#/components/schemas/SourceId'
         rules:
           $ref: '#/components/schemas/Rules'
+        cui:
+          $ref: '#/components/schemas/CuiUpdate'
 
     StateChange:
       type: object
@@ -916,12 +1148,12 @@ components:
 
     Status:
       type: object
-      required: [version, build, nodeName, startedAt, subscriberCount, clientCount, reauthContextCount, sources, sourcesLoadedAt, stampVendorId, stampVendorType, adminClients, adminClientsLoadedAt]
+      required: [version, build, nodeName, startedAt, subscriberCount, clientCount, reauthContextCount, cuiKeyCount, sources, sourcesLoadedAt, stampVendorId, stampVendorType, adminClients, adminClientsLoadedAt]
       properties:
         version:
           type: string
           description: 管理API の版。
-          example: 2.0.0
+          example: 2.2.0
         build:
           type: string
           description: ビルドの版。
@@ -941,6 +1173,11 @@ components:
           type: integer
           format: int64
           description: 高速再認証の文脈のある加入者の数（次の認証を高速再認証で通せる加入者）。
+        cuiKeyCount:
+          type: integer
+          description: |
+            管理API（admin）が読んだ CUI の鍵の数（鍵のファイルの行の数）。0 なら、加入者の今の回転の値（`cui.current`）を出さず、
+            回転の値から加入者を引けない。auth・acct が読んだ鍵の数ではない（同じファイルを読む。それぞれのログ `CUI_KEYS_LOADED` で確かめる）。
         sessionCount:
           type: integer
           format: int64
@@ -1022,6 +1259,12 @@ components:
           type: string
           format: date-time
           description: セッションの期限（Accounting-Start・Interim で 24 時間に延びる）。
+        cui:
+          type: string
+          description: Access-Accept で返した Chargeable-User-Identity（回転の値か固定の値）。返さなかったセッションでは、項目を返さない。
+        operatorName:
+          type: string
+          description: Access-Request の Operator-Name（RFC 5580）。付いていなかったセッションでは、項目を返さない。
 
     SessionList:
       type: object
@@ -1093,10 +1336,12 @@ components:
         - subscriber.state
         - subscriber.reinstate
         - subscriber.delete
+        - subscriber.reauth.clear
         - client.create
         - client.update
         - client.delete
         - admin-server-certificate.create
+        - cui.decode
 
     AuditLogEntry:
       type: object
@@ -1118,7 +1363,7 @@ components:
           $ref: '#/components/schemas/AuditAction'
         target:
           type: string
-          description: 対象（加入者は IMSI、RADIUS クライアントは IP、サーバー証明書は `aka-radius-admin`）。
+          description: 対象（加入者は IMSI、RADIUS クライアントは IP、サーバー証明書は `aka-radius-admin`、`cui.decode` は調べた CUI の値）。
         traceId:
           type: string
           description: トレースID（`X-Trace-ID`）。ログの `trace_id` と同じ。
@@ -1126,10 +1371,16 @@ components:
           type: object
           description: |
             変更内容。
-            - 登録と削除では、その時点の `state`、`sourceId`、`rules` を含む。
-            - 変更では、変更した項目の前後の値（`from`・`to`）を含む。
+            - 登録と削除では、その時点の `state`、`sourceId`、`rules`、`cui`（`mode` と、固定なら `value`）を含む。
+              登録では CUI の設定を受けないので、登録の `cui` はいつも `{"mode":"rotate"}`。
+            - 変更では、変更した項目の前後の値（`from`・`to`）を含む。`cui` を変えたときは、`cui` の前後の設定（固定の値を含む）。
             - 状態の変更では `state` の前後、理由（`reason`）、同じ状態なら `unchanged`。
+            - 高速再認証の文脈を消したとき（`subscriber.reauth.clear`）は `cleared`（文脈があって消したか）。
             - RADIUS クライアントでは `name`・`trustStamp`（変更は前後の値）。共有シークレットは残さず、変えたときは `"secret": "changed"`。
+            - `cui.decode`（コマンド `aka-radius cui decode`）では、理由（`reason`）、値の種類（`kind`）、指定した `operatorName`、結果
+              （回転の値は `imsi`・`periodStart`・`periodEnd` と、範囲を確かめられたときの `tenantId`。戻せなかったときは `result` に理由:
+              `not_decodable`（でたらめな値、鍵の行を消した値）か `keys_unavailable`（鍵のファイルがない・読めない・鍵が 1 行もない）。
+              固定の値は `imsis`・`total`）。
           additionalProperties: true
 
     AuditLogList:

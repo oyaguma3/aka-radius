@@ -5,6 +5,7 @@ import (
 	"layeh.com/radius"
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2868"
+	"layeh.com/radius/rfc4372"
 	"layeh.com/radius/vendors/microsoft"
 )
 
@@ -22,6 +23,8 @@ type AcceptParams struct {
 	VlanID string
 	// SessionTimeout はタイムアウト秒数（0以下なら設定しない）
 	SessionTimeout int
+	// CUI は Chargeable-User-Identity（RFC 4372。空なら設定しない）
+	CUI string
 	// ProxyStates はリクエストから抽出されたProxy-State属性
 	ProxyStates *radiussrv.ProxyStates
 }
@@ -79,6 +82,11 @@ func BuildAccessAccept(request *radius.Packet, secret []byte, params *AcceptPara
 	// Session-Timeout
 	if params.SessionTimeout > 0 {
 		_ = rfc2865.SessionTimeout_Set(resp, rfc2865.SessionTimeout(params.SessionTimeout))
+	}
+
+	// Chargeable-User-Identity
+	if params.CUI != "" {
+		_ = rfc4372.ChargeableUserIdentity_SetString(resp, params.CUI)
 	}
 
 	// Proxy-State

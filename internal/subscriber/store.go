@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -19,6 +20,9 @@ const (
 	KeyIndex = "subs"
 	// KeyPrefixSourceCount は取得先ごとの加入者の数（String）のキーの接頭辞
 	KeyPrefixSourceCount = "cnt:src:"
+	// KeyPrefixCUIFixed は、固定の CUI の値から加入者を引く索引（Set。メンバーは IMSI）のキーの接頭辞。
+	// 同じ値を複数の加入者に付けられる（1 人が複数の端末を持つ場合）。テナントは持たない（呼び出し側が絞る）
+	KeyPrefixCUIFixed = "cui:fixed:"
 )
 
 // Key は加入者のキーを返す。
@@ -26,6 +30,9 @@ func Key(imsi string) string { return KeyPrefix + imsi }
 
 // SourceCountKey は取得先ごとの加入者の数のキーを返す。
 func SourceCountKey(sourceID string) string { return KeyPrefixSourceCount + sourceID }
+
+// CUIFixedKey は、固定の CUI の値の索引のキーを返す。
+func CUIFixedKey(value string) string { return KeyPrefixCUIFixed + value }
 
 // Store は加入者の読み書き。登録・変更・状態の変更・削除は Lua で、加入者と索引と取得先ごとの数を一度に書き換える。
 // Lua の中で取得先ごとの数のキーを組み立てるので、Valkey は単一ノードで使う（本PoC と同じ）。
@@ -93,6 +100,11 @@ func fromHash(imsi string, f map[string]string) (Subscriber, error) {
 	if err := json.Unmarshal([]byte(f["rules"]), &sub.Rules); err != nil {
 		return Subscriber{}, fmt.Errorf("%w: %s rules: %v", ErrInvalid, Key(imsi), err)
 	}
+	// CUI の設定のない加入者（この項目を足す前の加入者を含む）は rotate
+	sub.CUI = CUI{Mode: CUIRotate}
+	if f["cui_mode"] == string(CUIFixed) && f["cui_value"] != "" {
+		sub.CUI = CUI{Mode: CUIFixed, Value: f["cui_value"]}
+	}
 	sub.StateChangedAt, _ = time.Parse(time.RFC3339, f["state_changed_at"])
 	sub.CreatedAt, _ = time.Parse(time.RFC3339, f["created_at"])
 	sub.UpdatedAt, _ = time.Parse(time.RFC3339, f["updated_at"])
@@ -130,28 +142,49 @@ func (s *Store) Create(ctx context.Context, sub Subscriber) error {
 type Patch struct {
 	SourceID *string
 	Rules    *[]Rule
+	// CUI は CUI の設定（rotate か、fixed と値）。値の形は呼び出し側で確かめる
+	CUI *CUI
 }
 
-// updateScript は取得先とルールを変える。いなければ 0、terminated なら -1、変えたら 1 を返す。
-// 取得先を変えたら、取得先ごとの数を付け替える。変えたら、高速再認証の文脈を消す（次の認証はフル認証になる）。
+// updateScript は取得先・ルール・CUI の設定を変える。いなければ 0、terminated なら -1、変えたら 1 を返す。
+// 取得先を変えたら、取得先ごとの数を付け替える。取得先かルールを変えたら、高速再認証の文脈を消す（次の認証はフル認証になる）。
+// CUI の設定だけを変えたときは文脈を消さない（次の認証から新しい設定の値を返す。高速再認証でもよい）。
+// CUI の設定を変えたら、固定の値の索引を付け替える。
+//
+// KEYS[1] 加入者、KEYS[2] reauth:imsi:{IMSI}
+// ARGV: 1 取得先（変えなければ空）、2 ルール（変えなければ空）、3 時刻、4 取得先ごとの数の接頭辞、5 文脈の接頭辞、
+// 6 CUI の方式（変えなければ空）、7 CUI の固定の値、8 固定の値の索引の接頭辞、9 IMSI
 var updateScript = redis.NewScript(`
-local f = redis.call('HMGET', KEYS[1], 'state', 'source_id')
+local f = redis.call('HMGET', KEYS[1], 'state', 'source_id', 'cui_mode', 'cui_value')
 if not f[1] then return 0 end
 if f[1] == 'terminated' then return -1 end
+local drop = false
 if ARGV[1] ~= '' and ARGV[1] ~= f[2] then
   redis.call('HSET', KEYS[1], 'source_id', ARGV[1])
   if f[2] then redis.call('DECR', ARGV[4] .. f[2]) end
   redis.call('INCR', ARGV[4] .. ARGV[1])
 end
+if ARGV[1] ~= '' or ARGV[2] ~= '' then drop = true end
 if ARGV[2] ~= '' then redis.call('HSET', KEYS[1], 'rules', ARGV[2]) end
+if ARGV[6] ~= '' then
+  if f[3] == 'fixed' and f[4] then redis.call('SREM', ARGV[8] .. f[4], ARGV[9]) end
+  if ARGV[6] == 'fixed' then
+    redis.call('HSET', KEYS[1], 'cui_mode', 'fixed', 'cui_value', ARGV[7])
+    redis.call('SADD', ARGV[8] .. ARGV[7], ARGV[9])
+  else
+    redis.call('HDEL', KEYS[1], 'cui_mode', 'cui_value')
+  end
+end
 redis.call('HSET', KEYS[1], 'updated_at', ARGV[3])
+if drop then
 ` + reauth.DropScript("KEYS[2]", "ARGV[5]") + `
+end
 return 1
 `)
 
-// Update は取得先とルールを変える。いなければ ErrNotFound、terminated なら ErrTerminated を返す。
+// Update は取得先・ルール・CUI の設定を変える。いなければ ErrNotFound、terminated なら ErrTerminated を返す。
 func (s *Store) Update(ctx context.Context, imsi string, p Patch) error {
-	var source, rules string
+	var source, rules, cuiMode, cuiValue string
 	if p.SourceID != nil {
 		source = *p.SourceID
 	}
@@ -162,7 +195,18 @@ func (s *Store) Update(ctx context.Context, imsi string, p Patch) error {
 		}
 		rules = string(b)
 	}
-	n, err := updateScript.Run(ctx, s.rdb, []string{Key(imsi), reauth.IMSIKey(imsi)}, source, rules, s.timestamp(), KeyPrefixSourceCount, reauth.KeyPrefix).Int()
+	if p.CUI != nil {
+		switch {
+		case p.CUI.Mode == CUIFixed && p.CUI.Value != "":
+			cuiMode, cuiValue = string(CUIFixed), p.CUI.Value
+		case p.CUI.Mode == CUIRotate && p.CUI.Value == "":
+			cuiMode = string(CUIRotate)
+		default:
+			return fmt.Errorf("update subscriber: invalid CUI setting")
+		}
+	}
+	n, err := updateScript.Run(ctx, s.rdb, []string{Key(imsi), reauth.IMSIKey(imsi)},
+		source, rules, s.timestamp(), KeyPrefixSourceCount, reauth.KeyPrefix, cuiMode, cuiValue, KeyPrefixCUIFixed, imsi).Int()
 	if err != nil {
 		return fmt.Errorf("update subscriber: %w", err)
 	}
@@ -237,14 +281,15 @@ func stateResult(res []any) (State, bool, error) {
 	return cur, false, nil
 }
 
-// deleteScript は加入者を削除する。いなければ 0、active なら -1、削除したら 1 を返す。
+// deleteScript は加入者を削除する。いなければ 0、active なら -1、削除したら 1 を返す。固定の CUI の値の索引からも外す。
 var deleteScript = redis.NewScript(`
-local f = redis.call('HMGET', KEYS[1], 'state', 'source_id')
+local f = redis.call('HMGET', KEYS[1], 'state', 'source_id', 'cui_mode', 'cui_value')
 if not f[1] then return 0 end
 if f[1] == 'active' then return -1 end
 redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[2], ARGV[1])
 if f[2] then redis.call('DECR', ARGV[2] .. f[2]) end
+if f[3] == 'fixed' and f[4] then redis.call('SREM', ARGV[4] .. f[4], ARGV[1]) end
 ` + reauth.DropScript("KEYS[3]", "ARGV[3]") + `
 return 1
 `)
@@ -252,7 +297,7 @@ return 1
 // Delete は加入者を物理削除する。いなければ ErrNotFound、active なら ErrActive を返す。
 // セッションは消さない（期限で消える。MVP の設計概要 §11.2）。高速再認証の文脈は消す。
 func (s *Store) Delete(ctx context.Context, imsi string) error {
-	n, err := deleteScript.Run(ctx, s.rdb, []string{Key(imsi), KeyIndex, reauth.IMSIKey(imsi)}, imsi, KeyPrefixSourceCount, reauth.KeyPrefix).Int()
+	n, err := deleteScript.Run(ctx, s.rdb, []string{Key(imsi), KeyIndex, reauth.IMSIKey(imsi)}, imsi, KeyPrefixSourceCount, reauth.KeyPrefix, KeyPrefixCUIFixed).Int()
 	if err != nil {
 		return fmt.Errorf("delete subscriber: %w", err)
 	}
@@ -263,6 +308,72 @@ func (s *Store) Delete(ctx context.Context, imsi string) error {
 		return ErrActive
 	}
 	return nil
+}
+
+// fixedCUIReadAll は、固定の CUI の値の索引を全部読んで並べる上限（これより多ければ、一部だけを読む）。
+const fixedCUIReadAll = 1000
+
+// FixedCUI は、固定の CUI の値を持つ加入者の IMSI を limit 件まで返す。total はその値を持つ加入者の数。
+// 索引は加入者の変更・削除の Lua が保つ（加入者が消えるときに、同じ Lua で索引からも外す）。
+// 返す前に、加入者の今の設定がその値かを確かめる（索引を知らない前の版に戻している間に加入者を消した、などで
+// 索引に残った IMSI は返さず、total からも引く。索引は書き換えない）。
+// 同じ値の加入者は少ない想定（1 人の端末の数）で、1,000 件までなら辞書順の先頭を返す。それより多ければ、順は決まらない。
+func (s *Store) FixedCUI(ctx context.Context, value string, limit int) (imsis []string, total int64, err error) {
+	return s.fixedCUI(ctx, value, 0, limit)
+}
+
+// FixedCUIForTenant は FixedCUI と同じだが、ルールにそのテナントを持つ加入者だけを数える
+// （Accounting で、刻印のテナントの加入者に限って IMSI を決めるのに使う。同じ値をほかのテナントの加入者が持っていても混ざらない）。
+func (s *Store) FixedCUIForTenant(ctx context.Context, value string, tenantID int64, limit int) (imsis []string, total int64, err error) {
+	return s.fixedCUI(ctx, value, tenantID, limit)
+}
+
+// fixedCUI は索引を読み、加入者の今の設定で確かめる。tenantID が 0 でなければ、ルールにそのテナントを持つ加入者に絞る。
+func (s *Store) fixedCUI(ctx context.Context, value string, tenantID int64, limit int) (imsis []string, total int64, err error) {
+	key := CUIFixedKey(value)
+	if total, err = s.rdb.SCard(ctx, key).Result(); err != nil {
+		return nil, 0, fmt.Errorf("look up fixed CUI: %w", err)
+	}
+	var members []string
+	switch {
+	case total == 0:
+		return nil, 0, nil
+	case total <= fixedCUIReadAll:
+		members, err = s.rdb.SMembers(ctx, key).Result()
+	default:
+		members, _, err = s.rdb.SScan(ctx, key, 0, "", int64(limit)).Result()
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("look up fixed CUI: %w", err)
+	}
+	slices.Sort(members)
+	cmds := make([]*redis.SliceCmd, len(members))
+	if _, err := s.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i, imsi := range members {
+			cmds[i] = p.HMGet(ctx, Key(imsi), "cui_mode", "cui_value", "rules")
+		}
+		return nil
+	}); err != nil {
+		return nil, 0, fmt.Errorf("look up fixed CUI: %w", err)
+	}
+	for i, imsi := range members {
+		f := cmds[i].Val()
+		ok := len(f) == 3 && f[0] == string(CUIFixed) && f[1] == value
+		if ok && tenantID != 0 {
+			var rules []Rule
+			raw, _ := f[2].(string)
+			ok = json.Unmarshal([]byte(raw), &rules) == nil && slices.ContainsFunc(rules, func(r Rule) bool { return r.TenantID == tenantID })
+		}
+		if ok {
+			imsis = append(imsis, imsi)
+		} else {
+			total--
+		}
+	}
+	if len(imsis) > limit {
+		imsis = imsis[:limit]
+	}
+	return imsis, total, nil
 }
 
 // Page は一覧の 1 ページ。

@@ -1,4 +1,4 @@
-// Package api は管理API 2.1.0（/admin/v2）を提供する（MVP の設計概要 §11）。
+// Package api は管理API 2.2.0（/admin/v2）を提供する（MVP の設計概要 §11）。
 // API 仕様は docs/openapi/admin-api.yaml を参照。作法（ProblemDetails の cause、X-Operator-Id、X-Trace-ID、
 // JSON Merge Patch、カーソルの一覧）は aka-vecgen の管理API にそろえる。
 package api
@@ -19,13 +19,14 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/audit"
 	"github.com/oyaguma3/aka-radius/internal/auth/source"
 	"github.com/oyaguma3/aka-radius/internal/clients"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/sessions"
 	"github.com/oyaguma3/aka-radius/internal/subscriber"
 	"github.com/oyaguma3/aka-radius/internal/usage"
 )
 
 // Version は管理API の版（/status の version）。
-const Version = "2.1.0"
+const Version = "2.2.0"
 
 const maxBodyBytes = 256 << 10
 
@@ -49,6 +50,12 @@ type Handler struct {
 	// Reauth は高速再認証の文脈（消す口と、/status の数。nil なら数は 0 で、消す口は何もしない）
 	Reauth  ReauthStore
 	Sources Sources
+	// CUIKeys は CUI の鍵（加入者の今の回転の値と、値から加入者を引く口に使う。なければ回転の値を出さず、戻せない）。
+	// CUIPeriod は回転の期間（auth と同じ環境変数 RADIUS_CUI_PERIOD）
+	CUIKeys   *cui.Holder
+	CUIPeriod time.Duration
+	// Now は現在時刻を返す（試験用。nil なら time.Now）
+	Now func() time.Time
 	// SourceStatus は遮断器の状態の報告
 	SourceStatus SourceStatus
 	Audit        *audit.Recorder
@@ -85,6 +92,8 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("PUT /admin/v2/subscribers/{imsi}/state", h.setSubscriberState)
 	mux.HandleFunc("POST /admin/v2/subscribers/{imsi}/reinstate", h.reinstateSubscriber)
 	mux.HandleFunc("DELETE /admin/v2/subscribers/{imsi}/reauth", h.clearSubscriberReauth)
+
+	mux.HandleFunc("GET /admin/v2/cui/lookup", h.lookupCUI)
 
 	mux.HandleFunc("GET /admin/v2/sessions", h.listSessions)
 	mux.HandleFunc("GET /admin/v2/usage", h.listUsage)

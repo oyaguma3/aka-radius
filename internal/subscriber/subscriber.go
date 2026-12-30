@@ -36,16 +36,49 @@ type Rule struct {
 	SessionTimeout int `json:"sessionTimeout,omitzero"`
 }
 
+// CUIMode は、加入者の Chargeable-User-Identity（CUI）の返し方（MVP の設計概要 §8.7）。
+type CUIMode string
+
+const (
+	// CUIRotate は、期間ごとに変わる値を鍵から作って返す（既定。設定のない加入者もこれ）
+	CUIRotate CUIMode = "rotate"
+	// CUIFixed は、決めた値（CUI.Value）をそのまま返す
+	CUIFixed CUIMode = "fixed"
+)
+
+// CUI は加入者の CUI の設定。Value は Mode が fixed のときの値（rotate なら空）。
+type CUI struct {
+	Mode  CUIMode `json:"mode"`
+	Value string  `json:"value,omitzero"`
+}
+
 // Subscriber は加入者。
 type Subscriber struct {
 	IMSI           string
 	State          State
 	StateChangedAt time.Time
 	// SourceID は認証ベクターの取得先の ID（取得先の登録簿の id）
-	SourceID  string
-	Rules     []Rule
+	SourceID string
+	Rules    []Rule
+	// CUI は CUI の設定（設定のない加入者は rotate）
+	CUI       CUI
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// Tenants は、ルールのテナントの ID を、重なりを除いて出てくる順に返す。
+func (s Subscriber) Tenants() []int64 {
+	var out []int64
+	for _, r := range s.Rules {
+		seen := false
+		for _, t := range out {
+			seen = seen || t == r.TenantID
+		}
+		if !seen {
+			out = append(out, r.TenantID)
+		}
+	}
+	return out
 }
 
 // Wildcard は、ルールの NAS-Identifier と SSID で「すべて」を表す値。

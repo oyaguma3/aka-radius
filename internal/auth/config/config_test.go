@@ -165,3 +165,33 @@ func TestLoadLogLevel(t *testing.T) {
 		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, "DEBUG")
 	}
 }
+
+func TestLoadCUI(t *testing.T) {
+	setRequiredEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 既定は「求められたら返す」、期間は 24 時間
+	if cfg.CUI != CUIRequested || cfg.CUIPeriod != 24*time.Hour || cfg.CUIKeysFile != "/etc/aka-radius/cui/keys" {
+		t.Errorf("defaults: CUI = %q, period = %v, file = %q", cfg.CUI, cfg.CUIPeriod, cfg.CUIKeysFile)
+	}
+	for _, v := range []string{"off", "requested", "always"} {
+		t.Setenv("RADIUS_CUI", v)
+		if cfg, err := Load(); err != nil || string(cfg.CUI) != v {
+			t.Errorf("RADIUS_CUI=%s: %v %v", v, cfg, err)
+		}
+	}
+	t.Setenv("RADIUS_CUI", "requested")
+	for v, ok := range map[string]bool{"2h": true, "168h": true, "744h": true, "1h": false, "745h": false, "90m": false, "150m": false, "x": false} {
+		t.Setenv("RADIUS_CUI_PERIOD", v)
+		if _, err := Load(); (err == nil) != ok {
+			t.Errorf("RADIUS_CUI_PERIOD=%s: err = %v, want ok = %v", v, err, ok)
+		}
+	}
+	t.Setenv("RADIUS_CUI_PERIOD", "24h")
+	t.Setenv("RADIUS_CUI", "sometimes")
+	if _, err := Load(); err == nil {
+		t.Error("RADIUS_CUI=sometimes を受けた")
+	}
+}

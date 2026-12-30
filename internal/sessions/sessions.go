@@ -54,6 +54,10 @@ type Session struct {
 	Seconds   int64
 	InOctets  int64
 	OutOctets int64
+	// CUI は Access-Accept で返した Chargeable-User-Identity（返していなければ空）、
+	// OperatorName は Access-Request の Operator-Name（なければ空。MVP の設計概要 §8.7）
+	CUI          string
+	OperatorName string
 	// ExpiresAt は索引のスコア（期限の時刻）
 	ExpiresAt time.Time
 }
@@ -79,6 +83,12 @@ func (s *Store) Create(ctx context.Context, sess Session, now time.Time) error {
 			"start_time", now.Unix(),
 			"last_update", now.Unix(),
 		)
+		if sess.CUI != "" {
+			p.HSet(ctx, key, "cui", sess.CUI)
+		}
+		if sess.OperatorName != "" {
+			p.HSet(ctx, key, "operator_name", sess.OperatorName)
+		}
 		p.ExpireAt(ctx, key, exp)
 		z := redis.Z{Score: float64(exp.Unix()), Member: sess.ID}
 		p.ZAdd(ctx, IMSIIndexKey(sess.IMSI), z)
@@ -194,6 +204,8 @@ func fromHash(id string, f map[string]string, exp int64) Session {
 		Seconds:          num(f["seconds"]),
 		InOctets:         num(f["input_octets"]),
 		OutOctets:        num(f["output_octets"]),
+		CUI:              f["cui"],
+		OperatorName:     f["operator_name"],
 		ExpiresAt:        time.Unix(exp, 0).UTC(),
 	}
 }

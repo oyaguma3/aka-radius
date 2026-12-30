@@ -283,6 +283,9 @@ func TestChangesDropReauthContext(t *testing.T) {
 		{"同じ状態（変えない）", nil, func(s *Store) error { _, _, err := s.SetState(t.Context(), imsi, StateActive); return err }, false},
 		{"ルールを変える", nil, func(s *Store) error { return s.Update(t.Context(), imsi, Patch{Rules: &rules}) }, true},
 		{"取得先を変える", nil, func(s *Store) error { return s.Update(t.Context(), imsi, Patch{SourceID: &source}) }, true},
+		{"CUI の設定だけを変える（消さない）", nil, func(s *Store) error {
+			return s.Update(t.Context(), imsi, Patch{CUI: &CUI{Mode: CUIFixed, Value: "alice"}})
+		}, false},
 		{"削除", func(s *Store) { _, _, _ = s.SetState(t.Context(), imsi, StateInactive) }, func(s *Store) error { return s.Delete(t.Context(), imsi) }, true},
 		{"terminated から戻す", func(s *Store) { _, _, _ = s.SetState(t.Context(), imsi, StateTerminated) },
 			func(s *Store) error { _, err := s.Reinstate(t.Context(), imsi); return err }, true},
@@ -319,5 +322,172 @@ func TestChangesDropReauthContext(t *testing.T) {
 				t.Error("the context of another IMSI was dropped")
 			}
 		})
+	}
+}
+
+// CUI の設定: 既定は rotate、固定の値と索引、付け替え、削除で索引から外れる。
+func TestCUISetting(t *testing.T) {
+	s, mr := newTestStore(t)
+	ctx := t.Context()
+	const a, b = "440100000000001", "440100000000002"
+	for _, i := range []string{a, b} {
+		if err := s.Create(ctx, testSub(i, "vecgen")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 設定のない加入者は rotate
+	got, _ := s.Get(ctx, a)
+	if got.CUI != (CUI{Mode: CUIRotate}) {
+		t.Fatalf("既定 = %+v", got.CUI)
+	}
+	members := func(v string) []string {
+		t.Helper()
+		imsis, total, err := s.FixedCUI(ctx, v, 100)
+		if err != nil || int(total) != len(imsis) {
+			t.Fatalf("FixedCUI(%q) = %v %d %v", v, imsis, total, err)
+		}
+		return imsis
+	}
+	set := func(imsi string, c CUI) {
+		t.Helper()
+		if err := s.Update(ctx, imsi, Patch{CUI: &c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 同じ値を 2 人に付けられる
+	set(a, CUI{Mode: CUIFixed, Value: "alice@example.com"})
+	set(b, CUI{Mode: CUIFixed, Value: "alice@example.com"})
+	if got, _ := s.Get(ctx, a); got.CUI != (CUI{Mode: CUIFixed, Value: "alice@example.com"}) {
+		t.Errorf("fixed = %+v", got.CUI)
+	}
+	if got := members("alice@example.com"); len(got) != 2 || got[0] != a || got[1] != b {
+		t.Errorf("索引 = %v", got)
+	}
+	// 値を付け替えると、前の値の索引から外れる
+	set(a, CUI{Mode: CUIFixed, Value: "bob"})
+	if got := members("alice@example.com"); len(got) != 1 || got[0] != b {
+		t.Errorf("付け替えの後の前の値 = %v", got)
+	}
+	if got := members("bob"); len(got) != 1 || got[0] != a {
+		t.Errorf("付け替えの後の新しい値 = %v", got)
+	}
+	// rotate に戻すと索引から外れ、項目も消える
+	set(a, CUI{Mode: CUIRotate})
+	if got, _ := s.Get(ctx, a); got.CUI != (CUI{Mode: CUIRotate}) {
+		t.Errorf("rotate に戻した後 = %+v", got.CUI)
+	}
+	if len(members("bob")) != 0 || mr.Exists(CUIFixedKey("bob")) {
+		t.Error("rotate に戻しても索引が残った")
+	}
+	// ルールだけの変更では CUI の設定は変わらない
+	rules := []Rule{{TenantID: 7, NasID: "*", SSIDs: []string{"*"}}}
+	if err := s.Update(ctx, b, Patch{Rules: &rules}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(ctx, b); got.CUI.Value != "alice@example.com" {
+		t.Errorf("ルールの変更で CUI が変わった: %+v", got.CUI)
+	}
+	// 削除で索引から外れる
+	if _, _, err := s.SetState(ctx, b, StateInactive); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if len(members("alice@example.com")) != 0 {
+		t.Error("削除しても索引が残った")
+	}
+	// 形の違う設定は断る（値の形は呼び出し側で確かめるが、方式と値の組み合わせはここでも見る）
+	for _, bad := range []CUI{{Mode: CUIFixed}, {Mode: CUIRotate, Value: "x"}, {Mode: "other"}, {}} {
+		if err := s.Update(ctx, a, Patch{CUI: &bad}); err == nil {
+			t.Errorf("%+v を受けた", bad)
+		}
+	}
+	// terminated の加入者は変えられない
+	if _, _, err := s.SetState(ctx, a, StateTerminated); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, a, Patch{CUI: &CUI{Mode: CUIFixed, Value: "x"}}); !errors.Is(err, ErrTerminated) {
+		t.Errorf("terminated: %v", err)
+	}
+}
+
+func TestFixedCUILimit(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+	for i := range 5 {
+		imsi := fmt.Sprintf("44010000000000%d", i)
+		if err := s.Create(ctx, testSub(imsi, "vecgen")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Update(ctx, imsi, Patch{CUI: &CUI{Mode: CUIFixed, Value: "shared"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imsis, total, err := s.FixedCUI(ctx, "shared", 3)
+	if err != nil || total != 5 || len(imsis) != 3 || imsis[0] != "440100000000000" {
+		t.Errorf("got %v %d %v", imsis, total, err)
+	}
+}
+
+// 索引に残った IMSI（加入者がいない、設定が違う）は返さない。
+func TestFixedCUISkipsStale(t *testing.T) {
+	s, mr := newTestStore(t)
+	ctx := t.Context()
+	const a, b = "440100000000001", "440100000000002"
+	for _, i := range []string{a, b} {
+		if err := s.Create(ctx, testSub(i, "vecgen")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Update(ctx, a, Patch{CUI: &CUI{Mode: CUIFixed, Value: "alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	// 索引だけに残った IMSI: いない加入者と、設定が rotate の加入者
+	if _, err := mr.SAdd(CUIFixedKey("alice"), "440100000000009", b); err != nil {
+		t.Fatal(err)
+	}
+	imsis, total, err := s.FixedCUI(ctx, "alice", 10)
+	if err != nil || total != 1 || len(imsis) != 1 || imsis[0] != a {
+		t.Errorf("got %v %d %v", imsis, total, err)
+	}
+}
+
+// テナントで絞ると、ルールにそのテナントを持つ加入者だけを返す（同じ値をほかのテナントの加入者が持っていても混ざらない）。
+func TestFixedCUIForTenant(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+	const a, b = "440100000000001", "440100000000002"
+	if err := s.Create(ctx, testSub(a, "vecgen")); err != nil { // テナント 42
+		t.Fatal(err)
+	}
+	other := testSub(b, "vecgen")
+	other.Rules = []Rule{{TenantID: 7, NasID: "*", SSIDs: []string{"*"}}}
+	if err := s.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []string{a, b} {
+		if err := s.Update(ctx, i, Patch{CUI: &CUI{Mode: CUIFixed, Value: "alice"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for tenant, want := range map[int64]string{42: a, 7: b} {
+		imsis, total, err := s.FixedCUIForTenant(ctx, "alice", tenant, 10)
+		if err != nil || total != 1 || len(imsis) != 1 || imsis[0] != want {
+			t.Errorf("テナント %d: %v %d %v", tenant, imsis, total, err)
+		}
+	}
+	if imsis, total, _ := s.FixedCUIForTenant(ctx, "alice", 99, 10); total != 0 || len(imsis) != 0 {
+		t.Errorf("テナント 99: %v %d", imsis, total)
+	}
+	if _, total, _ := s.FixedCUI(ctx, "alice", 10); total != 2 {
+		t.Errorf("絞らないとき total = %d", total)
+	}
+}
+
+func TestTenants(t *testing.T) {
+	sub := Subscriber{Rules: []Rule{{TenantID: 7}, {TenantID: 3}, {TenantID: 7}}}
+	if got := sub.Tenants(); len(got) != 2 || got[0] != 7 || got[1] != 3 {
+		t.Errorf("got %v", got)
 	}
 }

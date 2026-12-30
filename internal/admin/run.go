@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/audit"
 	"github.com/oyaguma3/aka-radius/internal/auth/source"
 	"github.com/oyaguma3/aka-radius/internal/clients"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/health"
 	"github.com/oyaguma3/aka-radius/internal/logging"
 	"github.com/oyaguma3/aka-radius/internal/reauth"
@@ -86,6 +88,11 @@ func Main(build string) {
 		os.Exit(1)
 	}
 	auditFiles := audit.NewFiles(cfg.Audit.Dir, cfg.Audit.RetentionDays)
+	// CUI の鍵（auth と同じファイル。なくても起動する。ファイルはあるのに読めないときは起動しない）
+	cuiKeys := &cui.Holder{}
+	if !loadCUIKeys(log, cuiKeys, cfg.CUIKeysFile, "CUI_KEYS_LOADED") {
+		os.Exit(1)
+	}
 
 	// 4. Valkey接続
 	rdb, err := valkey.NewClient(valkey.DefaultOptions().WithAddr(cfg.ValkeyAddr()).WithPassword(cfg.ValkeyPassword))
@@ -113,6 +120,8 @@ func Main(build string) {
 		Reauth:          reauth.NewStore(rdb, nil),
 		SourceStatus:    source.NewStatusStore(rdb),
 		Sources:         sources,
+		CUIKeys:         cuiKeys,
+		CUIPeriod:       cfg.CUIPeriod,
 		Audit:           audit.NewRecorder(rdb, cfg.Audit.MaxLen, auditFiles, log),
 		Log:             log,
 		MgmtClient:      pins.NameFromRequest,
@@ -143,6 +152,7 @@ func Main(build string) {
 	go func() {
 		for range hupCh {
 			reload(log, pins, certs, sources)
+			loadCUIKeys(log, cuiKeys, cfg.CUIKeysFile, "CUI_KEYS_RELOADED")
 		}
 	}()
 
@@ -194,6 +204,24 @@ func recoverer(log *slog.Logger, next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// loadCUIKeys は CUI の鍵のファイルを読む（起動のときと SIGHUP のとき）。ファイルがないか、鍵が 1 行もなければ、鍵なしで続ける。
+// ファイルの形が違う・読めないときに false を返す（読み直しなら前の鍵のまま続く）。鍵の値はログに出さない。
+func loadCUIKeys(log *slog.Logger, keys *cui.Holder, file, eventID string) bool {
+	ring, err := cui.LoadFile(file)
+	switch {
+	case err == nil:
+		keys.Store(ring)
+		log.Info("loaded CUI keys", "event_id", eventID, "cui_keys_file", file, "count", ring.Count(), "issuing_indicator", ring.Issuing())
+		return true
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, cui.ErrNoKeys):
+		log.Info("no CUI keys (no keys file, or no key in it; rotating CUI values are not shown and cannot be looked up)",
+			"event_id", "CUI_KEYS_NONE", "cui_keys_file", file, "keeps_previous", keys.Current() != nil)
+		return true
+	}
+	log.Error("failed to load CUI keys", "event_id", "CUI_KEYS_LOAD_ERR", "cui_keys_file", file, "error", err)
+	return false
 }
 
 // reload は SIGHUP で、ピン・サーバー証明書・取得先の登録簿を読み直す。
