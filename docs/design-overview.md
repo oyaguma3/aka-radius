@@ -1,7 +1,7 @@
 # aka-radius 設計概要
 
 - 作成日: 2026-10-25
-- 状態: MVP セット（aka-mvpset）の v1.3.0（タグ `mvpset-v1.3.0`。2026-12）に含まれる版。仮名と高速再認証を足した（§8.5・§8.6、決めたことは §17.1 の終わり）。VPS と実機 2 種で確かめた（aka-mvpset の概要 §18.17）。もとは MVP セットの v1.0.0（タグ `mvpset-v1.0.0`。2026-11）に含まれる版。段階 6 の規模の試験と受入試験の予行を通した（aka-mvpset の概要 §18.14）。段階 6-5 で決めたことは §17.1。経緯: 段階 2（2-1〜2-6）を終えた（2026-10-29）。§18 の確認事項は 2026-10-26 にすべて推奨案で合意した（§3.2 の決定事項 1〜13）。段階 2 で決めたことは §17.1 に記録した。本書は決定事項と段階の記録として残し、今の作りの細部はコード・OpenAPI・運用ガイド・改版した D-文書を正とする（§17.2）。
+- 状態: Chargeable-User-Identity（CUI）を足した版（2026-12。§8.7、決めたことは §17.1 の終わり。MVP セットの v1.6.0 に入れる）。もとは MVP セット（aka-mvpset）の v1.3.0（タグ `mvpset-v1.3.0`。2026-12）に含まれる版。仮名と高速再認証を足した（§8.5・§8.6、決めたことは §17.1 の終わり）。VPS と実機 2 種で確かめた（aka-mvpset の概要 §18.17）。もとは MVP セットの v1.0.0（タグ `mvpset-v1.0.0`。2026-11）に含まれる版。段階 6 の規模の試験と受入試験の予行を通した（aka-mvpset の概要 §18.14）。段階 6-5 で決めたことは §17.1。経緯: 段階 2（2-1〜2-6）を終えた（2026-10-29）。§18 の確認事項は 2026-10-26 にすべて推奨案で合意した（§3.2 の決定事項 1〜13）。段階 2 で決めたことは §17.1 に記録した。本書は決定事項と段階の記録として残し、今の作りの細部はコード・OpenAPI・運用ガイド・改版した D-文書を正とする（§17.2）。
 - 置き場所: 2026-10-27（MVP セットの段階 1）に、aka-mvpset の `docs/nodes/aka-radius.md` から本リポジトリの `docs/design-overview.md` に移した。本PoC の D-文書の体系は履歴ごと引き継ぎ、MVP の変更は本書にまとめる（段階 0 の進め方 S4。§17.2）。
 - 対象: EAP-AKA / EAP-AKA' の RADIUS サーバー aka-radius（もとは eapaka-radius-server-poc。以下「本PoC」）。
 - 関連:
@@ -9,7 +9,7 @@
   - 認証ベクターAPI の契約（以下「契約」）: [av-api-contract.md](https://github.com/oyaguma3/aka-mvpset/blob/main/docs/av-api-contract.md)。とくに §16.2（aka-radius の改修 R1〜R7）
   - 課金レコード: [charging-records.md](https://github.com/oyaguma3/aka-mvpset/blob/main/docs/charging-records.md) §5.2・§8.1（利用の集計）
   - aka-vecgen の設計概要: aka-vecgen の [`docs/design-overview.md`](https://github.com/oyaguma3/aka-vecgen/blob/main/docs/design-overview.md)（状態の値と口、管理クライアントのピン、監査ログの書き出しをそろえる）
-  - 本PoC: D-01（設計仕様書）、D-02（Valkey のデータ）、D-04（ログ）、D-08（インフラと運用）、D-09（auth-server）、D-10（acct-server）、D-12（vector-gateway）、D-13（Provisioning API 0.4.0）。段階 2-6 で改版・廃止した（§17.2。今の文書は[ドキュメント一覧](aka-radius_ドキュメント一覧_r76.md)）
+  - 本PoC: D-01（設計仕様書）、D-02（Valkey のデータ）、D-04（ログ）、D-08（インフラと運用）、D-09（auth-server）、D-10（acct-server）、D-12（vector-gateway）、D-13（Provisioning API 0.4.0）。段階 2-6 で改版・廃止した（§17.2。今の文書は[ドキュメント一覧](aka-radius_ドキュメント一覧_r77.md)）
 
 ## 1. 位置づけ
 
@@ -98,14 +98,14 @@
 
 | キー | 型 | TTL | 内容 | 本PoC からの変更 |
 |---|---|---|---|---|
-| `sub:{imsi}` | Hash | なし | `state`、`state_changed_at`、`source_id`、`rules`（JSON）、`created_at`、`updated_at` | もとの `sub:`（鍵と SQN）と `policy:` を置き換える |
+| `sub:{imsi}` | Hash | なし | `state`、`state_changed_at`、`source_id`、`rules`（JSON）、`created_at`、`updated_at`。CUI を固定にした加入者は `cui_mode`（`fixed`）と `cui_value`（§8.7。回転の加入者は項目なし） | もとの `sub:`（鍵と SQN）と `policy:` を置き換える |
 | `subs` | Sorted Set | なし | IMSI の索引（辞書順。一覧と前方一致） | 新しく足す（本PoC は SCAN） |
 | `cnt:src:{id}` | String | なし | 取得先ごとの加入者の数（登録・変更・削除の Lua で増減） | 新しく足す |
 | `client:{ip}` | Hash | なし | RADIUS クライアント（`name`、`secret`、`trust_stamp`（`0`/`1`）、`created_at`、`updated_at`） | `trust_stamp` を足し、`vendor` を外す |
 | `clients` | Set | なし | RADIUS クライアントの IP の索引（一覧と数。段階 2-5 の K2） | 本PoC の `idx:client:{id}`・`seq:client`（ID の採番）を置き換える |
 | `stat:sources` | String（JSON） | なし | auth が報告する取得先ごとの遮断器の状態（`state`・`since`）と報告の時刻。状態が変わったときと 30 秒ごとに書く（`/status`・`/sources`。段階 2-5 の K4） | 新しく足す |
 | `eap:{traceId}` | Hash | 60 秒 | EAP の会話の状態。本PoC の項目に、`tenant_id`、採ったルールの番号、`source_id`、`identity` を足す。仮名と高速再認証で、ID を求めた印、ID を求める前に端末が出していた Identity（`asked_identity`）とそれが期限を過ぎた仮名だったときに戻せた IMSI（`asked_imsi`。どちらもログに出すだけで、判定には使わない）、渡した次の再認証 ID、K_encr と再認証の鍵、進行中の高速再認証のカウンターと NONCE_S を足す（項目は D-02） | 項目を足す |
-| `sess:{uuid}` | Hash | 24 時間（Start・Interim で延ばす） | セッション。`imsi`、`tenant_id`、`nas_ip`（エッジ）、`nas_identifier`、`calling_station_id`、`client_ip`、`acct_id`、`start_time`、`last_update`、Accounting の最後の累計（`seconds`・`input_octets`・`output_octets`。表示用） | `tenant_id` と累計を足す |
+| `sess:{uuid}` | Hash | 24 時間（Start・Interim で延ばす） | セッション。`imsi`、`tenant_id`、`nas_ip`（エッジ）、`nas_identifier`、`calling_station_id`、`client_ip`、`acct_id`、`start_time`、`last_update`、Accounting の最後の累計（`seconds`・`input_octets`・`output_octets`。表示用）。Access-Accept で返した CUI（`cui`）と Access-Request の Operator-Name（`operator_name`）は、あるときだけ（§8.7） | `tenant_id` と累計を足す |
 | `idx:sess:imsi:{imsi}`、`idx:sess:tenant:{id}` | Sorted Set | なし | セッションの索引。スコアはセッションの期限の時刻で、読むときと定期の処理で期限を過ぎたものを消す | 本PoC の `idx:user:`（TTL も掃除もない Set）を置き換える |
 | `acct:seen:{送信元の IP}:{NAS-Identifier か NAS-IP-Address}:{Acct-Session-Id}` | Hash | 24 時間（受けるたびに延ばす） | Accounting の重複の判定（最後の種類）と前回の累計（時間・送受信の量）、IMSI、テナント（段階 2-4 の J2・J3） | NAS ごとに分け、累計を持たせる |
 | `stat:sessions` | Hash | なし | acct が 1 時間ごとの掃除で数えたセッションの数と時刻（`/status`） | 新しく足す |
@@ -114,6 +114,7 @@
 | `audit` | Stream | 件数の上限 | 管理API とコマンドの監査ログ | `audit:prov` を改める |
 | `reauth:{再認証 ID}` | Hash | フル認証からの残りの時間（既定 24 時間まで） | 高速再認証の文脈（§8.6） | 仮名と高速再認証で足す |
 | `reauth:imsi:{imsi}` | String | 同上 | その IMSI の今の再認証 ID（文脈は IMSI ごとに 1 つ） | 同上 |
+| `cui:fixed:{値}` | Set | なし | 固定の CUI の値から加入者を引く索引（メンバーは IMSI。加入者の変更・削除の Lua で保つ。§8.7） | CUI で足す |
 | `reauth:index` | Sorted Set | なし（メンバーごとの期限をスコアに） | 文脈のある IMSI（`/status` の数） | 同上 |
 
 - 鍵・SQN・vector-api のための `sub:` の項目はなくなる。
@@ -127,6 +128,7 @@
 | `state` | `active` / `inactive` / `terminated`。規則は aka-vecgen の設計概要 §7 と同じ（物理削除は `active` ではできない、`terminated` では変更できない、戻しは理由が必須） |
 | `source_id` | 取得先の登録簿の ID（必須）。登録・変更のときに登録簿にあるかを確かめる |
 | `rules` | 認可ポリシーのルールの配列（1〜32 件。§8.2） |
+| `cui` | CUI の返し方（§8.7）。`mode` は `rotate`（既定）か `fixed`、`fixed` なら `value`（1〜64 文字。英数字と `.` `_` `-` `@`）。登録のときは `rotate` で、変更（`PATCH`）で決める |
 
 - 本PoC の `policy:` の `default`（ルールに一致しないときの allow / deny）はなくし、一致しなければ拒否する（§18 の C5）。
 
@@ -202,6 +204,7 @@
 ### 8.4 Access-Accept
 
 本PoC と同じ: EAP-Success、MS-MPPE-Recv-Key / Send-Key（MSK）、Class（セッションの UUID）、ルールの VLAN と Session-Timeout、Proxy-State、Message-Authenticator。使われていない `policy/avp.go` は消す。
+- Chargeable-User-Identity は、返す条件に合うときだけ付ける（§8.7）。
 
 ### 8.5 仮名
 
@@ -283,6 +286,68 @@
 - 管理API の `DELETE /subscribers/{imsi}/reauth` でも消せる（§11.2）。ノードの上のコマンド `aka-radius reauth clear -imsi <IMSI>` も同じ働きをする（§12。状態を変えずに、次の認証をフル認証にしたいときに使う）。
 - 外形監視は、いつも永続 ID でフル認証をする（取得先まで通すため。端末の役は仮名と再認証 ID を使わない）。
 
+### 8.7 Chargeable-User-Identity（CUI）
+
+Access-Accept に Chargeable-User-Identity（RFC 4372。以下 CUI）を返す。訪問先のネットワークや AP の管理の仕組みが、IMSI を知らずに、同じ利用者の利用をまとめたり、迷惑な利用者を申告したりするための値である。あわせて Access-Request の Operator-Name（RFC 5580）を読む。
+
+OpenRoaming などのローミングの連合に参加するための、外との調整が要るもの（連合の PKI の受け口、連合の属性、3GPP の realm の DNS、プロファイルの配布）は範囲の外で、ここで作るのは aka-radius の中で閉じるものだけである。
+
+**返す条件**（auth の設定 `RADIUS_CUI`）:
+
+| 値 | 動き |
+|---|---|
+| `off` | 返さない |
+| `requested`（既定） | Access-Request に CUI が付いていたときだけ返す（RFC 4372 の求め方。NAS は、値が NUL 1 オクテットの CUI か、前に受け取った値の CUI を付ける。値は問わない）。1 回の認証の最初の Access-Request か最後の Access-Request のどちらかに付いていればよい |
+| `always` | 求められていなくても返す |
+
+**値**は、加入者ごとの設定（§6.2 の `cui`）で決まる。
+
+| 方式 | 値 | 鍵 |
+|---|---|---|
+| `rotate`（既定。設定のない加入者もこれ） | 期間ごとに変わる値を、CUI の鍵から作る（下） | 要る。なければ CUI を返さない（Accept は返す） |
+| `fixed` | テナントの管理者が決めた値（1〜64 文字。英数字と `.` `_` `-` `@`）をそのまま返す | 要らない |
+
+- 設定の変更は、次の認証（高速再認証を含む）から効く。CUI の設定だけの変更では、高速再認証の文脈は消さない（受理のときに加入者を読み直すので、次の高速再認証から新しい設定の値を返す）。
+- 固定の値は、同じ値を複数の加入者に付けられる（1 人が複数の端末を持つ場合）。テナントをまたいで同じ値になることも断らない（値は、そのテナントの AP にだけ返る）。値は AP と Accounting に流れるので、秘密を入れない。
+- 固定の値を返すのは、その加入者のルールに合ったテナントの AP からの認証（今、認証が通るのはこの場合だけ）。Operator-Name が付いていても同じ値を返す。後でほかの経路（ローミングの受け口など）を足すときは、その経路には固定の値を出さず、回転の値を返す。
+- 高速再認証の Access-Accept にも、同じ決め方で返す。
+
+**回転の値**は、対応表を持たずに、IMSI を鍵で暗号化して作る（仮名と同じ考え方。§8.5）。
+
+- 形は 23 文字: 先頭の 1 文字 `~`（固定の値に使えない文字なので、形だけで見分けられる）＋ base64url の 22 文字（鍵の印 4 ビット ‖ AES-256 の 1 ブロック 128 ビット）。
+- ブロックの平文は 16 オクテット: IMSI 8 オクテット（仮名と同じ詰め方）‖ 期間 4 オクテット（始まりの時刻 22 ビット（Unix 時間の「時」）‖ 長さ 10 ビット（時間））‖ 範囲の印 4 オクテット。乱数は入れない。
+- **範囲**は、刻印のテナントと Operator-Name の組（Operator-Name がなければテナントだけ）。範囲の印は、その組のハッシュの先頭 4 オクテット。同じ加入者・同じ範囲・同じ期間なら同じ値になり、範囲か期間が違えば、鍵を持たない者には結び付けられない値になる。テナントを範囲に入れるので、あるテナントの AP が、ほかの相手の Operator-Name を名乗っても、その相手に返している値は得られない。
+- **期間**の長さは `RADIUS_CUI_PERIOD`（既定 24 時間。2 時間〜31 日で、1 時間の倍数）。区切りは日本時間にそろえる（24 時間なら日本時間の 0 時。利用の集計の日と同じ）。期間の長さも値に入れるので、設定を変えた後も、前の値がいつからいつまでのものかを戻せる。値が変わるのは次の認証からで、区切りの時刻に認証をし直させることはしない。
+- Operator-Name は、印字できる ASCII（空白なし。1〜253 オクテット）のものだけを使う。そうでなければ、ないものとして扱う。
+
+**鍵**は CUI 専用のファイル（`RADIUS_CUI_KEYS_FILE`、既定 `/etc/aka-radius/cui/keys`。compose では `deployments/cui/keys`）。
+
+- 形は仮名の鍵のファイルと同じ（1 行に `<鍵の印 0〜15>=<64 桁の 16 進>`。最後の行の鍵で作り、ほかの鍵は戻すだけに使う。`SIGHUP` で読み直す）。`aka-radius cui-key gen` で 1 行を作る（§12）。
+- ファイルの鍵から HKDF-SHA256 で導いた鍵を使う（仮名の鍵と同じファイルを置かれても、同じ鍵にならない）。
+- auth（値を作る）、acct（Accounting の CUI から IMSI を決める）、admin（加入者の今の値を出し、値から加入者を引く）が読む。**鍵がなくても起動する**（回転の加入者に CUI を返さず、値を戻せないだけ。CUI を返す設定で鍵がなければ、auth は起動のときに WARN `CUI_KEYS_NONE` を出す）。ファイルがないときと、鍵が 1 行もないとき（置いただけのファイル）が「鍵がない」。ファイルの形が違う・読めないときは、auth と admin は起動しない（読み直しなら前の鍵のまま続く）。
+- 鍵を足す（最後の行に新しい鍵を書く）と、その時から回転の値が全部変わる。前の鍵の行を残している間は、前の値も戻せる。
+- Valkey のバックアップには入らない。仮名の鍵と同じく、別に保管する（運用ガイド）。
+
+**どこまでさかのぼれるか**（値から加入者を調べられる範囲）:
+
+| 対象 | 調べ方 | 期間 |
+|---|---|---|
+| 回転の値 | 鍵で戻す（IMSI、期間、範囲が合うか）。`GET /cui/lookup`、コマンド `cui decode` | 鍵のファイルにその鍵の行がある限り。運用として 13 か月は鍵の行を消さない（それより古い値も、鍵があれば戻せるが、保証しない） |
+| 固定の今の値 | 索引（`cui:fixed:{値}`）から引く。返す前に、加入者の今の設定で確かめる（索引を知らない前の版に戻している間に消した加入者などが索引に残っていても、返さない） | 設定がある限り |
+| 固定の前の値、削除した加入者の固定の値 | 監査ログ（`subscriber.update` の `cui` の前後の値、`subscriber.delete` の内容）。aka-ossbss の監査ログにも残る | 監査ログの保存の期間（aka-ossbss は 13 か月） |
+| その認証で返した値 | セッション（`cui`・`operator_name`）、auth のログ（`AUTH_SUCCESS`・`REAUTH_SUCCESS` の `cui`・`cui_kind`・`operator_name`） | セッションは 24 時間、ログは保存の期間 |
+
+- 鍵のファイルを失うと、それまでの回転の値は戻せなくなる（固定の値には影響しない）。新しい鍵で始めれば、CUI は返し続けられる。
+- Valkey をバックアップから戻すと、写しの後の CUI の設定の変更は戻る（ルールの変更と同じ。aka-ossbss の突き合わせは CUI の設定を見ないので、戻した後に設定を確かめる）。回転の値は Valkey に依らない。
+- 外の相手は、期間をまたいで同じ利用者を追えない。申告を受けたら、その値（と、付いていれば Operator-Name）から、こちらで加入者を引く。
+
+**Accounting**: NAS は、受け取った CUI を Accounting に付ける。IMSI の決め方（§10.2）に CUI を足す。どちらの値も、その Accounting の刻印のテナントの中でだけ使う（刻印のない Accounting では使わない）。
+
+- 回転の値は鍵で戻し、範囲（その Accounting の刻印のテナントと Operator-Name の組）が合うものだけを使う。期間は見ない（長いセッションでも決められるように）。合わなければ使わず、`ACCT_CUI_SCOPE_MISMATCH` を出す（Class のセッションで IMSI が決まらなかったときは WARN、セッションで決まったときと再送では DEBUG）。
+- 固定の値は、その値を持ち、ルールに刻印のテナントを持つ加入者が 1 人だけのときに使う（同じ値をほかのテナントの加入者が持っていても混ざらない）。
+
+**入れなかったもの**: 連合の受け口と属性（上）、加入者の一括の設定、テナントごとの既定、期間の途中での値の切り替え、CUI による認可。
+
 ## 9. 重複応答のキャッシュ
 
 - エッジ（radsecproxy）は、応答が 5 秒のうちに届かなければ同じ要求を送り直す。本PoC には応答のキャッシュがないので、送り直された要求を新しい要求として処理してしまう。その結果、Accept の後に最後の要求が届くと Reject になり、Identity の要求が届くとベクターをもう 1 つ取って SQN を進めていた。
@@ -323,7 +388,7 @@
 - 刻印のないパケットはテナントの ID を `0` として集計し、ログに出す（エッジを通らないパケットは来ない前提だが、取りこぼしを見えるようにする）。
 - 本PoC の acct が持たなかった Gigawords と Event-Timestamp を扱うようにする。
 - 課金レコードの「認証の成功」（`auth_success_count`）は `auth_ok`（フル認証）のまま。`reauth_ok` は `/usage` に別の項目（`reauthOk`）で出す。
-- Accounting の IMSI は、セッション → 重複の判定のキー → User-Name の順で決める。User-Name は、永続 ID の形ならその IMSI、仮名なら鍵で戻した IMSI（期限は見ない）。AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の User-Name は仮名になる。実機での確かめ（2026-12-06）では、AP は EAP-Response/Identity の値をそのまま入れた（AKA-Identity の往復で別の ID に落ちても変わらない。サーバーが読めない古い再認証 ID のこともある）。IMSI の決め方は変えない（まず Class のセッション。§17.1 の PR18）。再認証 ID の User-Name は読めない（文脈は使い切りで残らない）ので、Class のセッションで決まる。エッジが User-Name を NAS-Identifier と同じ値で補うことがあるが、どの形にも当たらないので IMSI と読み違えない。
+- Accounting の IMSI は、セッション → 重複の判定のキー → Chargeable-User-Identity（§8.7）→ User-Name の順で決める。User-Name は、永続 ID の形ならその IMSI、仮名なら鍵で戻した IMSI（期限は見ない）。AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の User-Name は仮名になる。実機での確かめ（2026-12-06）では、AP は EAP-Response/Identity の値をそのまま入れた（AKA-Identity の往復で別の ID に落ちても変わらない。サーバーが読めない古い再認証 ID のこともある）。IMSI の決め方は変えない（まず Class のセッション。§17.1 の PR18）。再認証 ID の User-Name は読めない（文脈は使い切りで残らない）ので、Class のセッションで決まる。エッジが User-Name を NAS-Identifier と同じ値で補うことがあるが、どの形にも当たらないので IMSI と読み違えない。
 
 ### 10.3 Accounting の重複の判定
 
@@ -351,11 +416,12 @@
 | `POST /subscribers/batch-get` | 一括取得（`imsis` 500 件まで）。`items` と `notFound` | 新しく足す |
 | `POST /subscribers` | 登録（`imsi`、`state`（`active` / `inactive`）、`sourceId`、`rules`） | 加入者と認可ポリシーを 1 つにする |
 | `GET /subscribers/{imsi}` | 個別の取得 | 同上 |
-| `PATCH /subscribers/{imsi}` | 変更（`sourceId`、`rules`）。`terminated` では 409 | 同上 |
+| `PATCH /subscribers/{imsi}` | 変更（`sourceId`、`rules`、`cui`）。`terminated` では 409。`cui` は `{"mode":"rotate"}` か `{"mode":"fixed","value":"…"}`。`cui` だけの変更では高速再認証の文脈を消さない | 同上。`cui` は 2.2.0 |
 | `PUT /subscribers/{imsi}/state` | 状態の変更（`state`、任意の `reason`） | `/policies/{imsi}/status` を置き換える |
 | `POST /subscribers/{imsi}/reinstate` | `terminated` から `inactive` に戻す（`reason` 必須） | 新しく足す |
 | `DELETE /subscribers/{imsi}` | 物理削除。`active` では 409。セッションは消さない（期限で消える） | 状態の検査を足す |
 | `DELETE /subscribers/{imsi}/reauth` | 高速再認証の文脈を消す（次の認証はフル認証になる）。文脈がなくても 204 | 仮名と高速再認証で足す（2.1.0） |
+| `GET /cui/lookup` | CUI の値から加入者を引く（`cui` 必須、`operatorName` 任意）。回転の値は鍵で戻して、IMSI・期間（`periodStart`・`periodEnd`）・範囲を確かめられたか（`scopeMatched`、確かめられたテナント `tenantId`）・加入者が今いるか（`subscriberFound`）を返す。固定の値は、今その値を持つ加入者（100 件まで。`total`）を返す。当たらなければ `items` は空。鍵を読んでいなければ `keysLoaded` が `false`。テナントでは絞らない（呼び出し側が台帳で絞る）。読み出しなので監査ログには残さない | CUI で足す（2.2.0） |
 | `GET /sessions` | セッションの一覧（絞り込み: `tenantId`、`imsi`（複数可、100 件まで）。カーソル） | テナントと複数 IMSI の絞り込みを足す |
 | `GET /usage` | 利用の集計（`date`（日本時間の日付）必須、カーソル、1 ページ 1,000 件まで） | 新しく足す |
 | `GET /clients` | RADIUS クライアントの一覧（IP の順、ページ送りなし。IP、名前、`trustStamp`、作成と更新の日時。共有シークレットは返さない） | 書き込みと `/secret` をなくす |
@@ -364,6 +430,7 @@
 
 - 本PoC の `/subscribers/{imsi}/keys`、`/policies` 系、`/clients` の書き込み、`/clients/{id}/secret` はなくす。
 - 加入者の応答の形（例）: `imsi`、`state`、`stateChangedAt`、`sourceId`、`rules`、`createdAt`、`updatedAt`。
+- 2.2.0（CUI）で、加入者に `cui`（`mode`、固定なら `value`、回転なら今の値 `current` と変わる時刻 `currentUntil`。今の値は、Operator-Name のない要求に返す値で、ルールのテナントが 1 つに決まり、鍵があるときだけ返す）、セッションに `cui`・`operatorName`、`/status` に管理API が読んだ CUI の鍵の数（`cuiKeyCount`）、口 `GET /cui/lookup` を足した。口と項目を足しただけで、2.1.0 の呼び出し側はそのまま動く。
 - 2.1.0（仮名と高速再認証）で、`/status` に高速再認証の文脈のある加入者の数（`reauthContextCount`）、`/usage` に高速再認証の成功の回数（`reauthOk`）を足した。口と項目を足しただけで、2.0.0 の呼び出し側はそのまま動く。
 
 ## 12. コマンド
@@ -377,6 +444,8 @@
 | `admin-cert [show]`・`admin-cert create` | admin | 管理API のサーバー証明書の表示（主体名・SAN・期限・フィンガープリント）と、自己署名の証明書と鍵（ECDSA P-256、10 年）の作成 |
 | `pseudonym-key gen`・`pseudonym-key check` | auth | 仮名の鍵のファイルに足す 1 行の作成（鍵そのものなので、ファイルに直接足す）と、鍵のファイルの検査（鍵の数と発行に使う鍵の印。鍵の値は出さない）。§8.5 |
 | `reauth clear -imsi <IMSI>` | admin | その加入者の高速再認証の文脈を消す（次の認証はフル認証になる）。管理API の `DELETE /subscribers/{imsi}/reauth` と同じ働き。監査ログ `subscriber.reauth.clear`。加入者がいるかは確かめず、文脈がなくても成功で終わる。§8.6 |
+| `cui-key gen`・`cui-key check` | auth | CUI の鍵のファイルに足す 1 行の作成と、鍵のファイルの検査（鍵の数と値を作るのに使う鍵の印。鍵の値は出さない）。§8.7 |
+| `cui decode -cui <値> -operator <名前> -reason <理由>` | admin | CUI の値から加入者を引く（回転の値は IMSI・期間・範囲、固定の値は今その値を持つ加入者）。`-operator-name` で、その値を受け取った相手の Operator-Name を渡す。読むだけのコマンドだが、利用者を特定する操作なので、操作者と理由を必須にして監査ログ `cui.decode` に残す。管理API の `GET /cui/lookup` と同じ結果を、ノードの上で得るための口。§8.7 |
 | `fingerprint` | どれでも | 標準入力の証明書（PEM）の SHA-256 のフィンガープリントの表示（ピンのファイルに書く値） |
 | `healthcheck` | どれでも | 同じコンテナのループバックの healthcheck の口に問い合わせる（compose の healthcheck） |
 
@@ -386,6 +455,7 @@
 - `event_id` は本PoC の D-04 を引き継ぎ、次を足す・改める: `AUTH_SUBSCRIBER_NOT_FOUND`・`AUTH_SUBSCRIBER_INACTIVE`・`AUTH_SUBSCRIBER_TERMINATED`（`AUTH_SUBSCRIBER_SUSPENDED` を置き換える）、`AUTH_STAMP_MISSING`・`AUTH_STAMP_MULTIPLE`・`AUTH_STAMP_INVALID`・`AUTH_STAMP_LOOKUP_ERR`、`AUTH_SUBSCRIBER_INVALID`・`AUTH_SUBSCRIBER_LOOKUP_ERR`、`EAP_IDENTITY_MISMATCH`、`AUTH_DUPLICATE_REPLAYED`・`ACCT_DUPLICATE_REPLAYED`、`RADIUS_OVERLOAD`、`VECTOR_*`（取得先の ID つき。`VECTOR_IMSI_NOT_FOUND` をなくし `VECTOR_REJECTED` に）、`SOURCES_RELOADED`、`ADMIN_CLIENTS_RELOADED`、`USAGE_COUNTER_RESET`・`USAGE_WRITE_ERR`、`ACCT_TENANT_UNKNOWN`・`ACCT_IMSI_UNKNOWN`・`ACCT_USAGE_TOO_OLD`・`ACCT_EVENT_TIMESTAMP_FUTURE`・`ACCT_STAMP_MULTIPLE`・`ACCT_STAMP_INVALID`・`ACCT_STAMP_LOOKUP_ERR`、`SESSION_SWEPT`・`SESSION_SWEEP_ERR`。
 - `RADIUS_LOG_MASK_IMSI` の既定を `false` にする（決定事項 26）。
 - 仮名と高速再認証で足した `event_id`（`PSEUDONYM_*`・`REAUTH_*`・`EAP_PERMANENT_ID_REQUESTED`・`EAP_FULLAUTH_ID_REQUESTED`・`EAP_IDENTITY_ENCRYPTED`）と項目は D-04 にある。端末の AKA-Client-Error のログ `EAP_CLIENT_ERROR`（WARN）には、`trace_id`・`imsi`（分かっていれば）に加えて、`requested`（その前に端末へ何を求めていたか: `permanent_id`・`fullauth_id`・`challenge`・`reauthentication`）、`nas_identifier`、`error_code`（AT_CLIENT_ERROR_CODE の値。属性があるとき）、`identity`（ID を求める前に端末が出していた Identity。あるとき）を出す（§8.5、§17.1 の PR15）。
+- CUI で足した `event_id`: `CUI_KEYS_LOADED`・`CUI_KEYS_RELOADED`・`CUI_KEYS_NONE`（CUI を返す設定で鍵がなければ WARN）・`CUI_KEYS_LOAD_ERR`、`CUI_SKIPPED`（DEBUG。鍵がなくて回転の値を返さなかった）、`CUI_ISSUE_ERR`、acct の `ACCT_CUI_SCOPE_MISMATCH`（WARN。セッションで IMSI が決まったときと再送では DEBUG）・`ACCT_CUI_UNREADABLE`（DEBUG）・`ACCT_CUI_LOOKUP_ERR`。`AUTH_SUCCESS`・`REAUTH_SUCCESS` に `cui_kind`（`rotate`・`fixed`・`none`）と、あれば `cui`・`operator_name` を足した。
 - 監査ログは Valkey の Stream（件数の上限つき）と、日ごとの追記だけの JSONL のファイル（`RADIUS_AUDIT_DIR`）に書く（aka-vecgen の決定事項 9）。本PoC の「標準出力が正本、Stream が写し」と、Admin-TUI のリダイレクト頼みの監査ログは、この 1 系統にまとめる。ファイルの形・日本時間の区切り・前の日の gzip・14 日での削除は aka-vecgen と同じ（段階 2-5 の K9）。
 
 ## 14. 配備
@@ -393,6 +463,7 @@
 - compose に auth・acct・admin・Valkey・Fluent Bit を置く。データ面のノードで aka-vecgen と並べる。
 - 1812/udp・1813/udp と 9444/tcp は、サービス用の WireGuard のアドレスにだけ結び付け、nftables の `DOCKER-USER` で送信元を絞る（概要 §5.3）。
 - auth は、aka-vecgen が作る共有の Docker のネットワークに参加する（本PoC の `aka-av` を vector-gateway から auth に移す）。
+- CUI の鍵のファイルは、ディレクトリ `deployments/cui/` をマウントして auth・acct・admin に渡す（§8.7。仮名の鍵と同じく、ファイルがなくても起動できる）。`RADIUS_CUI_PERIOD` は auth と admin に同じ値を渡す（admin は加入者の今の値を出すのに使う）。
 - 仮名の鍵のファイルは、ディレクトリ `deployments/pseudonym/` をマウントして auth と acct に渡す（§8.5。ファイルがなくても起動できるように、secrets ではなくディレクトリにした）。
 - 取得先の登録簿と、取得先ごとのクライアント証明書・鍵・サーバーの CA は、ディレクトリ `deployments/sources/` をマウントして渡す（段階 2-2 の B2）。管理クライアントのピンのファイルは Docker の secrets で、管理API のサーバー証明書はディレクトリ `deployments/certs/admin/` で渡す（段階 2-5）。読み直しは `docker compose kill -s HUP auth admin`。仮名の鍵のファイルの読み直しは、auth と acct に送る（`docker compose kill -s HUP auth acct`）。
 
@@ -545,6 +616,41 @@
 - go-eapaka を v0.3.0 に上げた（AT_ENCR_DATA の暗号化、再認証の鍵の導出、追加のデータつきの AT_MAC）。
 - 試験: `internal/pseudonym`（符号化、鍵の世代、包む・開ける）、`internal/reauth`（置く・取り出す・消す・数える、鍵の入れ替え）、`internal/subscriber`（変更で文脈が消える）、`internal/auth/engine`（仮名の発行と利用、ID の要求の順、高速再認証、フル認証に落とす条件、応答の誤り、Identifier）、`internal/acct/processor`（仮名の User-Name）、`internal/admin/api`（文脈を消す口、数、`reauthOk`）。高速再認証の検査は、1 つずつ外すと試験が落ちることを確かめた。
 - 手元の通し（aka-mvpset の `verify/reauth`）: 試験の道具の仮名と再認証のケースが、規則を既定のまま通る。別のエッジで高速再認証、別のテナントのエッジではフル認証、加入者の停止とルールの変更で文脈が消える、鍵の世代の入れ替え、発行の設定の切り替え、仮名の User-Name の Accounting。
+
+**Chargeable-User-Identity で決めたこと（2026-12-30。MVP セットの v1.6.0。作りは §8.7）**
+
+きっかけは、ローミングの連合（OpenRoaming）で ID を出す側に求められることの整理。外との調整が要るものは入れず、aka-radius の中で閉じるもの（CUI と Operator-Name）に絞った。
+
+| # | 決めたこと |
+|---|---|
+| CX1・CY1 | 範囲は、aka-radius の CUI と Operator-Name、加入者ごとの設定、管理API（2.2.0）。入れない: 連合の PKI の受け口、連合の属性、3GPP の realm の DNS、プロファイルの配布、拡張した Reply-Message、公開鍵で暗号化した永続 ID（今までどおり拒否）、Acct-Session-Id のない要求の拒否。aka-provisioner は値から加入者を引く口を中継し、aka-ossbss は画面を足す |
+| CX2 | 返す条件は `RADIUS_CUI`（`off`・`requested`・`always`）。既定は `requested`（求められたら返す） |
+| CY2 | 回転か固定かは加入者ごと（`cui.mode`。既定は `rotate`、設定のない加入者も `rotate`）。ノード全体の切り替えは持たない。変更は次の認証（高速再認証を含む）から効き、高速再認証の文脈は消さない |
+| CX4 | 回転の値は対応表を持たず、鍵で作る（同じ加入者・同じ範囲・同じ期間で同じ値）。期間は `RADIUS_CUI_PERIOD`（既定 24 時間、2 時間〜31 日） |
+| CX5・CY6 | 回転の値の範囲は、刻印のテナントと Operator-Name の組。固定の値は、その加入者のテナントの AP からの認証に返す（Operator-Name が付いていても同じ値）。後でほかの経路を足すときは、その経路には回転の値を返す |
+| CY3 | 固定の値は、テナントの管理者が決める（1〜64 文字。英数字と `.` `_` `-` `@`）。回転の値は、固定の値に使えない文字 `~` で始めて見分ける。値は AP と Accounting に流れるので、秘密を入れない |
+| CY4 | 同じ固定の値を、複数の加入者に付けられる（テナントの中でも、またいでも断らない） |
+| CX6・CY7 | 自社は、値から加入者を引ける（回転の値は鍵で戻す。固定の値は索引）。口は管理API の `GET /cui/lookup` と、ノードの上のコマンド `cui decode`。値を作る向き（IMSI と日時から値）の口は作らない（加入者の今の値は `GET /subscribers/{imsi}` の `cui.current`） |
+| CY8 | 鍵は CUI 専用のファイル（仮名の鍵と別）。鍵がなくても起動し、回転の加入者に CUI を返さない。固定の値は鍵なしで返す |
+| CY9 | さかのぼれる期間は §8.7 の表。回転の値は、鍵の行を 13 か月は消さない運用で保証する |
+| CX9 | Accounting の IMSI の決め方に CUI を足す（Class のセッション → 前回の記録 → CUI → User-Name）。回転の値は範囲が合うものだけ、固定の値は刻印のテナントの加入者の 1 人に決まるときだけ使う。ログとセッションと管理API に、返した CUI と Operator-Name を出す |
+
+- 確認事項にないこと・作るときに決めたこと:
+  - 期間の長さは 1 時間の倍数に限り、区切りを日本時間にそろえた（24 時間なら日本時間の 0 時。利用の集計の日と同じ）。期間の始まりと長さを値に入れた（設定を変えた後も、前の値の期間を戻せる）。
+  - 鍵のファイルの鍵をそのまま使わず、HKDF-SHA256 で導いた鍵を使う（仮名の鍵と同じファイルを置かれても、仮名と CUI が同じ鍵にならない）。
+  - CUI を求める印は、1 回の認証の最初か最後の Access-Request のどちらかにあればよい（最初の要求の印と Operator-Name を、会話の状態 `eap:{traceId}` に持つ）。
+  - Operator-Name は、印字できる ASCII（空白なし）のものだけを使い、そうでなければ、ないものとして扱う。
+  - 登録（`POST /subscribers`）では CUI の設定を受けない（`rotate` で始まり、`PATCH` で決める）。
+  - 管理API の `cui.current` は、Operator-Name のない要求に返す値で、ルールのテナントが 1 つに決まるときだけ出す。admin も `RADIUS_CUI_PERIOD` を読む（auth と同じ値を渡す）。
+  - 逆引きの口は読み出し（`GET`）にした（中継する aka-provisioner は、書き込みにだけ `Idempotency-Key` を求める）。監査ログは、呼び出した側（aka-ossbss）が残す。ノードの上のコマンド `cui decode` は、操作者と理由を必須にして監査ログに残す。
+  - 逆引きの範囲の確かめは、加入者のルールのテナントと、要求で渡された Operator-Name の組で行う（加入者を削除した後と、ルールのテナントを変えた後は、IMSI と期間は戻せるが、範囲は確かめられない）。
+  - 鍵がないときのログは、起動のときの WARN（`CUI_KEYS_NONE`）にとどめ、認証ごとには DEBUG（`CUI_SKIPPED`）にした（認証のたびに WARN を出さない）。
+  - Accounting では、固定の値も刻印のテナントの中でだけ使う（ルールに刻印のテナントを持つ加入者に絞る。ほかのテナントの AP が、ある加入者の固定の値を Accounting に付けても、その加入者の利用に数えない）。範囲の合わない回転の値の WARN は、その CUI で IMSI を決めようとしたとき（Class のセッションがないとき）に限った（Access-Request と Accounting で Operator-Name の付け方が違う NAS で、Accounting のたびに WARN を出さない）。
+  - 鍵が 1 行もない鍵のファイルは、鍵がないのと同じに扱う（起動する）。仮名の鍵のファイル（次の ID を渡す設定で鍵がなければ起動しない）とは扱いが違う。
+  - 固定の値の索引は、読むときに加入者の今の設定で確かめる（索引を知らない前の版に戻している間の削除などで、索引に残った IMSI を返さない）。
+  - `RADIUS_LOG_MASK_IMSI` を `true` にしても、ログの `cui`・`operator_name` はマスクしない（AP に返している値で、回転の値は鍵がなければ IMSI に戻せない。固定の値はテナントの管理者が決めた文字列）。
+  - 手元の確かめ（2026-12-30。aka-mvpset の `verify/reauth/cui.sh`。本物の Valkey・aka-vecgen・エッジの代わりの radsecproxy）で、29 項目が通った。エッジの代わりの radsecproxy は、属性 89・126 を要求も応答もそのまま通す。実機の AP と本物のエッジ（RadSec）では、まだ確かめていない。
+  - 仮名の鍵のファイルの読み方と値の符号（鍵の印 ‖ ブロックを 22 文字にする）を、仮名と CUI で共通の関数に分けた（仮名の動きは変えていない）。
 
 ### 17.2 D-文書の扱い（S4。段階 2-6 の M2 で改めた）
 
