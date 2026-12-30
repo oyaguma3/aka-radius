@@ -211,3 +211,39 @@ func TestExtractAccountingAttributes_GigawordsTimestampCallingStation(t *testing
 		t.Errorf("attrs = %+v", a)
 	}
 }
+
+func TestExtractAccountingAttributes_CUIAndOperatorName(t *testing.T) {
+	u32 := func(v uint32) []byte { b := make([]byte, 4); binary.BigEndian.PutUint32(b, v); return b }
+	tests := []struct {
+		name         string
+		cui, op      []byte
+		wantCUI      string
+		wantOperator string
+	}{
+		{"どちらもない", nil, nil, "", ""},
+		{"回転の値と Operator-Name", []byte("~0123456789abcdefghijkl"), []byte("1example.net"), "~0123456789abcdefghijkl", "1example.net"},
+		{"固定の値", []byte("alice@example.com"), nil, "alice@example.com", ""},
+		{"NUL 1 オクテット（値を受け取っていない NAS）", []byte{0}, nil, "", ""},
+		{"印字できない Operator-Name", []byte("x"), []byte("a b"), "x", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := radiuspkg.New(radiuspkg.CodeAccountingRequest, []byte("s"))
+			p.Add(radiuspkg.Type(AttrTypeAcctStatusType), u32(AcctStatusTypeInterim))
+			p.Add(radiuspkg.Type(AttrTypeAcctSessionID), []byte("a"))
+			if tt.cui != nil {
+				p.Add(radiuspkg.Type(AttrTypeChargeableUserIdentity), tt.cui)
+			}
+			if tt.op != nil {
+				p.Add(radiuspkg.Type(AttrTypeOperatorName), tt.op)
+			}
+			a, err := ExtractAccountingAttributes(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.CUI != tt.wantCUI || a.OperatorName != tt.wantOperator {
+				t.Errorf("CUI = %q, Operator-Name = %q", a.CUI, a.OperatorName)
+			}
+		})
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/oyaguma3/aka-radius/internal/acct/radius"
 	"github.com/oyaguma3/aka-radius/internal/acct/store"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/usage"
 )
@@ -251,6 +252,118 @@ func TestProcess_PseudonymUserName(t *testing.T) {
 			}
 			if got := rec.got[0].UserNameIMSI; got != tt.want {
 				t.Errorf("UserNameIMSI = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// fakeFixedCUI は固定の CUI の値の索引の代わり。
+type fakeFixedCUI struct {
+	byValue map[string][]string
+	err     error
+}
+
+func (f fakeFixedCUI) FixedCUIForTenant(_ context.Context, value string, tenantID int64, limit int) ([]string, int64, error) {
+	if f.err != nil {
+		return nil, 0, f.err
+	}
+	// 試験の加入者はテナント 42。テナント 0（刻印なし）で呼ばれたら絞らずに返す（呼ぶ側が、刻印のないときに呼ばないことを確かめる）
+	if tenantID != 42 && tenantID != 0 {
+		return nil, 0, nil
+	}
+	imsis := f.byValue[value]
+	total := int64(len(imsis))
+	if len(imsis) > limit {
+		imsis = imsis[:limit]
+	}
+	return imsis, total, nil
+}
+
+// Chargeable-User-Identity から IMSI を決める。回転の値は範囲（刻印のテナントと Operator-Name）が合うときだけ、
+// 固定の値は 1 人に決まるときだけ使う。決められなければ User-Name に落ちる。
+func TestProcess_CUI(t *testing.T) {
+	const imsi, other = "440109999200001", "440109999200002"
+	ring, err := cui.Parse(strings.NewReader("1=101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignRing, _ := cui.Parse(strings.NewReader("1=ff1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"))
+	keys := &cui.Holder{}
+	keys.Store(ring)
+	// 期間が過ぎた値でも戻す（長いセッションの Accounting）
+	plain, _, _ := ring.Rotating(imsi, cui.Scope{TenantID: 42}, testNow.Add(-72*time.Hour), 24*time.Hour)
+	scoped, _, _ := ring.Rotating(imsi, cui.Scope{TenantID: 42, OperatorName: "1example.net"}, testNow, 24*time.Hour)
+	otherTenant, _, _ := ring.Rotating(imsi, cui.Scope{TenantID: 7}, testNow, 24*time.Hour)
+	foreign, _, _ := foreignRing.Rotating(imsi, cui.Scope{TenantID: 42}, testNow, 24*time.Hour)
+	fixed := fakeFixedCUI{byValue: map[string][]string{"alice": {imsi}, "shared": {imsi, other}}}
+	permanent := "0" + other + "@wlan.example"
+
+	tests := []struct {
+		name         string
+		cui          string
+		operatorName string
+		userName     string
+		keys         *cui.Holder
+		fixed        FixedCUILookup
+		trusted      bool
+		want         string
+		wantLog      string
+		// session は、Class のセッションがあった（IMSI がセッションで決まった）場面
+		session bool
+	}{
+		{"回転の値（範囲が合う）", plain, "", "", keys, fixed, true, imsi, "", false},
+		{"回転の値は User-Name より先", plain, "", permanent, keys, fixed, true, imsi, "", false},
+		{"Operator-Name つきの値", scoped, "1example.net", "", keys, fixed, true, imsi, "", false},
+		{"Operator-Name が違う", scoped, "1example.org", permanent, keys, fixed, true, other, "ACCT_CUI_SCOPE_MISMATCH", false},
+		{"Operator-Name が付いていない", scoped, "", "", keys, fixed, true, "", "ACCT_CUI_SCOPE_MISMATCH", false},
+		{"ほかのテナントに向けた値", otherTenant, "", permanent, keys, fixed, true, other, "ACCT_CUI_SCOPE_MISMATCH", false},
+		{"刻印を信頼しない送信元（範囲を確かめられない）", plain, "", "", keys, fixed, false, "", "ACCT_CUI_SCOPE_MISMATCH", false},
+		{"範囲が合わなくても、セッションで IMSI が決まっていれば WARN にしない", scoped, "", "", keys, fixed, true, "", "", true},
+		{"刻印を信頼しない送信元では固定の値を使わない", "alice", "", "", keys, fixed, false, "", "", false},
+		{"ほかの鍵の値は User-Name に落ちる", foreign, "", permanent, keys, fixed, true, other, "", false},
+		{"鍵がない", plain, "", permanent, &cui.Holder{}, fixed, true, other, "", false},
+		{"鍵の入れ物がない", plain, "", "", nil, fixed, true, "", "", false},
+		{"固定の値（1 人に決まる）", "alice", "", permanent, keys, fixed, true, imsi, "", false},
+		{"固定の値（複数の加入者）は使わない", "shared", "", permanent, keys, fixed, true, other, "", false},
+		{"固定の値（当たらない）", "nobody", "", "", keys, fixed, true, "", "", false},
+		{"固定の値の索引を読めない", "alice", "", permanent, keys, fakeFixedCUI{err: errors.New("down")}, true, other, "ACCT_CUI_LOOKUP_ERR", false},
+		{"固定の値に使えない形", "a b", "", permanent, keys, fixed, true, other, "", false},
+		{"CUI なし", "", "", permanent, keys, fixed, true, other, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			rec := &fakeRecorder{res: store.Result{IMSI: tt.want, TenantID: 42, TenantSource: "stamp", SessionFound: tt.session}}
+			p := newProc(rec, fakeTrust{trusted: tt.trusted})
+			p.SetCUI(tt.keys, tt.fixed)
+			a := attrs(radius.AcctStatusTypeInterim)
+			a.Stamps = [][]byte{[]byte("42")}
+			a.CUI, a.OperatorName, a.UserName = tt.cui, tt.operatorName, tt.userName
+			if err := p.Process(t.Context(), a, "192.0.2.1", "t1"); err != nil {
+				t.Fatal(err)
+			}
+			if got := rec.got[0].UserNameIMSI; got != tt.want {
+				t.Errorf("IMSI の手がかり = %q, want %q", got, tt.want)
+			}
+			// WARN・ERROR の行として出たか（DEBUG の行は数えない）
+			loud := func(event string) bool {
+				for line := range strings.SplitSeq(logs.String(), "\n") {
+					if strings.Contains(line, event) && !strings.Contains(line, `"level":"DEBUG"`) {
+						return true
+					}
+				}
+				return false
+			}
+			for _, event := range []string{"ACCT_CUI_SCOPE_MISMATCH", "ACCT_CUI_LOOKUP_ERR"} {
+				if got := loud(event); got != (event == tt.wantLog) {
+					t.Errorf("ログの %s = %v", event, got)
+				}
+			}
+			// どの Accounting の行かを追えるように、Acct-Session-Id を出す
+			for line := range strings.SplitSeq(logs.String(), "\n") {
+				if tt.wantLog != "" && strings.Contains(line, tt.wantLog) && !strings.Contains(line, `"acct_session_id":"acct-1"`) {
+					t.Errorf("%s の行に acct_session_id がない: %s", tt.wantLog, line)
+				}
 			}
 		})
 	}

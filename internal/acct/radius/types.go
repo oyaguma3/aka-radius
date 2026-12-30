@@ -25,6 +25,11 @@ type AccountingAttributes struct {
 	CallingStationID string
 	// Stamps はテナントの刻印（Vendor-Specific の値。ハンドラーが入れる。信頼の印は processor が確かめる）
 	Stamps [][]byte
+	// CUI は Chargeable-User-Identity（RFC 4372。なければ、または NUL 1 オクテットなら空）。
+	// NAS は Access-Accept で受け取った CUI を Accounting に付ける
+	CUI string
+	// OperatorName は Operator-Name（RFC 5580。印字できる ASCII でなければ空）
+	OperatorName string
 }
 
 // InputTotal は Gigawords を合わせた受信のオクテット数を返す。

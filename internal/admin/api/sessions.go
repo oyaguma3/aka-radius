@@ -32,6 +32,9 @@ type sessionJSON struct {
 	InOctets         int64      `json:"inOctets"`
 	OutOctets        int64      `json:"outOctets"`
 	ExpiresAt        time.Time  `json:"expiresAt"`
+	// CUI は Access-Accept で返した Chargeable-User-Identity、OperatorName は Access-Request の Operator-Name（なければ返さない）
+	CUI          string `json:"cui,omitempty"`
+	OperatorName string `json:"operatorName,omitempty"`
 }
 
 type sessionListJSON struct {
@@ -52,6 +55,7 @@ func toSessionJSON(s sessions.Session) sessionJSON {
 		CallingStationID: s.CallingStationID, FramedIP: s.FramedIP, AcctSessionID: s.AcctSessionID,
 		StartTime: timePtr(s.StartTime), LastUpdate: timePtr(s.LastUpdate),
 		Seconds: s.Seconds, InOctets: s.InOctets, OutOctets: s.OutOctets, ExpiresAt: s.ExpiresAt,
+		CUI: s.CUI, OperatorName: s.OperatorName,
 	}
 }
 

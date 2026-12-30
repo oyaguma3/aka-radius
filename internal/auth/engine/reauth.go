@@ -213,6 +213,8 @@ func (e *EngineImpl) startReauth(ctx context.Context, req *eap.Request, identifi
 		NonceS:         hex.EncodeToString(nonceS),
 		ReauthCount:    rc.Count,
 		FullAuthAt:     rc.FullAuthAt.Unix(),
+		CUIRequested:   req.CUIRequested,
+		OperatorName:   req.OperatorName,
 	}); err != nil {
 		slog.Error("EAPコンテキスト保存失敗",
 			"event_id", "EAP_CTX_CREATE_ERR",

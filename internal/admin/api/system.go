@@ -43,10 +43,12 @@ type statusJSON struct {
 	// SessionCount・SessionsCountedAt は acct が 1 時間ごとの掃除で数えたセッションの数と、数えた時刻（まだ数えていなければ返さない）
 	SessionCount *int64 `json:"sessionCount,omitempty"`
 	// ReauthContextCount は、高速再認証の文脈のある加入者の数
-	ReauthContextCount int64              `json:"reauthContextCount"`
-	SessionsCountedAt  *time.Time         `json:"sessionsCountedAt,omitempty"`
-	Sources            []sourceStatusJSON `json:"sources"`
-	SourcesLoadedAt    time.Time          `json:"sourcesLoadedAt"`
+	ReauthContextCount int64 `json:"reauthContextCount"`
+	// CUIKeyCount は、管理API が読んだ CUI の鍵の数（0 なら、加入者の今の回転の値を出さず、値から加入者を引けない）
+	CUIKeyCount       int                `json:"cuiKeyCount"`
+	SessionsCountedAt *time.Time         `json:"sessionsCountedAt,omitempty"`
+	Sources           []sourceStatusJSON `json:"sources"`
+	SourcesLoadedAt   time.Time          `json:"sourcesLoadedAt"`
 	// StampVendorID・StampVendorType はテナントの刻印の Vendor-Id と Vendor-Type（auth と同じ環境変数）
 	StampVendorID   uint32 `json:"stampVendorId"`
 	StampVendorType int    `json:"stampVendorType"`
@@ -126,6 +128,9 @@ func (h *Handler) getStatus(w http.ResponseWriter, r *http.Request) {
 		StampVendorType:      int(h.StampVendorType),
 		AdminClients:         adminClients,
 		AdminClientsLoadedAt: adminLoadedAt.UTC(),
+	}
+	if keys := h.CUIKeys.Current(); keys != nil {
+		out.CUIKeyCount = keys.Count()
 	}
 	if counted {
 		at := countedAt.UTC()

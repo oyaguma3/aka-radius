@@ -31,6 +31,8 @@ func (f fakeSources) Infos() ([]source.Info, time.Time) {
 }
 
 type testAPI struct {
+	// h はハンドラー（試験の中で CUI の鍵などを差し替える）
+	h    *Handler
 	srv  *httptest.Server
 	mr   *miniredis.Miniredis
 	rdb  *redis.Client
@@ -71,7 +73,7 @@ func newTestAPI(t *testing.T) *testAPI {
 	}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
-	return &testAPI{srv: srv, mr: mr, rdb: rdb, logs: &logs}
+	return &testAPI{h: h, srv: srv, mr: mr, rdb: rdb, logs: &logs}
 }
 
 // do は要求を送り、状態の符号と本文（JSON をデコードしたもの）を返す。
@@ -469,7 +471,7 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-// 高速再認証の文脈を消す口、/status の数、/usage の再認証の回数（2.1.0）。
+// 高速再認証の文脈を消す口、/status の数、/usage の再認証の回数（2.2.0）。
 func TestReauthContextAndUsage(t *testing.T) {
 	a := newTestAPI(t)
 	const imsi = "440100123456789"

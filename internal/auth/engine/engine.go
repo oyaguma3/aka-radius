@@ -16,6 +16,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/auth/eap/akaprime"
 	"github.com/oyaguma3/aka-radius/internal/auth/session"
 	"github.com/oyaguma3/aka-radius/internal/auth/source"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/logging"
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
@@ -67,6 +68,8 @@ type EngineImpl struct {
 	pseudonyms *pseudonym.Holder
 	// reauth は高速再認証の文脈の保存先（SetReauthStore で渡す。なければ再認証 ID を渡さず、受けてもフル認証にする）
 	reauth ReauthStore
+	// cuiKeys は CUI の鍵（SetCUIKeys で渡す。なければ回転の CUI を返さない。固定の CUI は鍵なしで返す）
+	cuiKeys *cui.Holder
 	// now は現在時刻を返す（試験用）。
 	now func() time.Time
 	// random は AT_IV の乱数の出どころ（試験用）
@@ -78,6 +81,9 @@ func (e *EngineImpl) SetPseudonymKeys(h *pseudonym.Holder) { e.pseudonyms = h }
 
 // SetReauthStore は高速再認証の文脈の保存先を渡す。
 func (e *EngineImpl) SetReauthStore(s ReauthStore) { e.reauth = s }
+
+// SetCUIKeys は CUI の鍵の入れ物を渡す（SIGHUP の読み直しで中身が差し替わる）。
+func (e *EngineImpl) SetCUIKeys(h *cui.Holder) { e.cuiKeys = h }
 
 // NewEngine は新しいEAPエンジンを生成する
 func NewEngine(
@@ -385,6 +391,8 @@ func (e *EngineImpl) requestIdentity(ctx context.Context, req *eap.Request, iden
 			FullAuthIDRequested:  want == eap.RequestFullAuthID,
 			AskedIdentity:        identity.Raw,
 			AskedIMSI:            identity.StaleIMSI,
+			CUIRequested:         req.CUIRequested,
+			OperatorName:         req.OperatorName,
 		})
 	}
 	if err != nil {
@@ -468,6 +476,8 @@ func (e *EngineImpl) handlePermanentIdentity(ctx context.Context, req *eap.Reque
 			RuleIndex:      authz.ruleIndex,
 			VlanID:         authz.rule.VlanID,
 			SessionTimeout: authz.rule.SessionTimeout,
+			CUIRequested:   req.CUIRequested,
+			OperatorName:   req.OperatorName,
 		})
 	}
 	if err != nil {
@@ -950,13 +960,21 @@ func (e *EngineImpl) accept(ctx context.Context, req *eap.Request, traceID strin
 	maskedIMSI := e.maskIMSI(eapCtx.IMSI)
 
 	// Accept の前に状態だけもう一度確かめる（判定から数秒の間に止めた場合のため。MVP の設計概要 §8.1 の 6）
-	if _, ok := e.loadActiveSubscriber(ctx, traceID, eapCtx.IMSI, req.NASIdentifier); !ok {
+	sub, ok := e.loadActiveSubscriber(ctx, traceID, eapCtx.IMSI, req.NASIdentifier)
+	if !ok {
 		_ = e.ctxStore.Delete(ctx, traceID)
 		return e.buildReject(identifier)
 	}
 
-	// セッション作成（IMSI とテナントの索引にも足す。MVP の設計概要 §10.1）。高速再認証でも新しいセッションを作る
+	// Chargeable-User-Identity（返す条件に合うときだけ。MVP の設計概要 §8.7）。高速再認証でも同じ決め方で返す
 	now := e.now()
+	operatorName := req.OperatorName
+	if operatorName == "" {
+		operatorName = eapCtx.OperatorName
+	}
+	cuiValue, cuiKind := e.chargeableUserIdentity(req, traceID, eapCtx, sub, operatorName, now)
+
+	// セッション作成（IMSI とテナントの索引にも足す。MVP の設計概要 §10.1）。高速再認証でも新しいセッションを作る
 	sessionID := session.GenerateSessionID()
 	if err := e.sessStore.Create(ctx, sessions.Session{
 		ID:            sessionID,
@@ -964,6 +982,8 @@ func (e *EngineImpl) accept(ctx context.Context, req *eap.Request, traceID strin
 		TenantID:      eapCtx.TenantID,
 		NasIP:         req.SrcIP,
 		NasIdentifier: req.NASIdentifier,
+		CUI:           cuiValue,
+		OperatorName:  operatorName,
 	}, now); err != nil {
 		slog.Error("セッション作成失敗",
 			"event_id", "SESSION_CREATE_ERR",
@@ -1004,7 +1024,7 @@ func (e *EngineImpl) accept(ctx context.Context, req *eap.Request, traceID strin
 	if isReauth {
 		msg, eventID = "高速再認証成功", "REAUTH_SUCCESS"
 	}
-	slog.Info(msg,
+	attrs := []any{
 		"event_id", eventID,
 		"trace_id", traceID,
 		"imsi", maskedIMSI,
@@ -1012,7 +1032,16 @@ func (e *EngineImpl) accept(ctx context.Context, req *eap.Request, traceID strin
 		"rule_index", eapCtx.RuleIndex,
 		"nas_identifier", req.NASIdentifier,
 		"session_id", sessionID,
-	)
+		// cui_kind は返した CUI の種類（rotate・fixed。返さなければ none）
+		"cui_kind", cuiKind,
+	}
+	if cuiValue != "" {
+		attrs = append(attrs, "cui", cuiValue)
+	}
+	if operatorName != "" {
+		attrs = append(attrs, "operator_name", operatorName)
+	}
+	slog.Info(msg, attrs...)
 
 	return &eap.Result{
 		Action:         eap.ActionAccept,
@@ -1022,7 +1051,60 @@ func (e *EngineImpl) accept(ctx context.Context, req *eap.Request, traceID strin
 		MSK:            msk,
 		VlanID:         vlanID,
 		SessionTimeout: eapCtx.SessionTimeout,
+		CUI:            cuiValue,
 	}
+}
+
+// CUI の種類（ログの cui_kind）。
+const (
+	cuiKindNone   = "none"
+	cuiKindRotate = "rotate"
+	cuiKindFixed  = "fixed"
+)
+
+// chargeableUserIdentity は、Access-Accept に付ける Chargeable-User-Identity の値と種類を返す（付けないときは空と none）。
+//
+// 返す条件は設定（RADIUS_CUI）で決まる: off は返さない、requested は Access-Request に CUI が付いていたときだけ、always はいつも。
+// 値は加入者の設定で決まる: fixed は決めた値をそのまま、rotate は鍵から作る値（範囲はテナントと Operator-Name の組）。
+// 固定の値は、その加入者のルールに合ったテナントの AP からの認証に返す（認証が通るのはこの場合だけ）。
+// 鍵がなければ回転の値は返さない（固定の値は返す）。CUI を返せなくても Accept は返す。
+func (e *EngineImpl) chargeableUserIdentity(req *eap.Request, traceID string, eapCtx *session.EAPContext, sub subscriber.Subscriber, operatorName string, now time.Time) (value, kind string) {
+	switch e.cfg.CUI {
+	case config.CUIAlways:
+	case config.CUIRequested:
+		if !req.CUIRequested && !eapCtx.CUIRequested {
+			return "", cuiKindNone
+		}
+	default:
+		return "", cuiKindNone
+	}
+	if sub.CUI.Mode == subscriber.CUIFixed {
+		return sub.CUI.Value, cuiKindFixed
+	}
+	keys := e.cuiKeys.Current()
+	if keys == nil {
+		// 鍵がないことは起動のときに WARN で出している。認証ごとには DEBUG にとどめる
+		slog.Debug("CUI の鍵がないので回転の CUI を返さない",
+			"event_id", "CUI_SKIPPED",
+			"trace_id", traceID,
+			"reason", "no_key",
+		)
+		return "", cuiKindNone
+	}
+	period := e.cfg.CUIPeriod
+	if period == 0 {
+		period = config.DefaultCUIPeriod
+	}
+	v, _, err := keys.Rotating(eapCtx.IMSI, cui.Scope{TenantID: eapCtx.TenantID, OperatorName: operatorName}, now, period)
+	if err != nil {
+		slog.Error("回転の CUI を作れない",
+			"event_id", "CUI_ISSUE_ERR",
+			"trace_id", traceID,
+			"error", err,
+		)
+		return "", cuiKindNone
+	}
+	return v, cuiKindRotate
 }
 
 // handleResync は再同期失敗応答を処理する

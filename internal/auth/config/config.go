@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/envconf"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
 )
@@ -52,7 +53,31 @@ type Config struct {
 	ReauthMaxCount int
 	// ReauthMaxAge は、フル認証から高速再認証を受ける期限（RADIUS_REAUTH_MAX_AGE、既定 24h）
 	ReauthMaxAge time.Duration
+
+	// CUI は、Access-Accept に Chargeable-User-Identity を返す条件（RADIUS_CUI。off・requested・always、既定 requested。
+	// MVP の設計概要 §8.7）。回転か固定かは加入者ごとの設定で決まる
+	CUI CUIPolicy
+	// CUIPeriod は回転の CUI の期間（RADIUS_CUI_PERIOD、既定 24h。2h〜744h で 1 時間の倍数）
+	CUIPeriod time.Duration
+	// CUIKeysFile は CUI の鍵のファイル（RADIUS_CUI_KEYS_FILE、既定 /etc/aka-radius/cui/keys）。
+	// なくても起動する（回転の加入者に CUI を返さない。固定の加入者には返す）
+	CUIKeysFile string
 }
+
+// CUIPolicy は、CUI を返す条件。
+type CUIPolicy string
+
+const (
+	// CUIOff は返さない
+	CUIOff CUIPolicy = "off"
+	// CUIRequested は、Access-Request に CUI が付いていたときだけ返す（RFC 4372 の求め方）
+	CUIRequested CUIPolicy = "requested"
+	// CUIAlways は、求められていなくても返す
+	CUIAlways CUIPolicy = "always"
+)
+
+// DefaultCUIPeriod は回転の CUI の期間の既定。
+const DefaultCUIPeriod = 24 * time.Hour
 
 // IdentityIssue は、端末に渡す次の ID の種類。
 type IdentityIssue string
@@ -83,6 +108,12 @@ func Load() (*Config, error) {
 
 		IdentityIssue:     IdentityIssue(envconf.String("RADIUS_IDENTITY_ISSUE", string(IssueNone))),
 		PseudonymKeysFile: envconf.String("RADIUS_PSEUDONYM_KEYS_FILE", "/etc/aka-radius/pseudonym/keys"),
+
+		CUI:         CUIPolicy(envconf.String("RADIUS_CUI", string(CUIRequested))),
+		CUIKeysFile: envconf.String("RADIUS_CUI_KEYS_FILE", "/etc/aka-radius/cui/keys"),
+	}
+	if cfg.CUIPeriod, err = envconf.Duration("RADIUS_CUI_PERIOD", DefaultCUIPeriod, cui.MinPeriod, cui.MaxPeriod); err != nil {
+		return nil, err
 	}
 	if cfg.PseudonymMaxAge, err = envconf.Duration("RADIUS_PSEUDONYM_MAX_AGE", 0, 0, 87600*time.Hour); err != nil {
 		return nil, err
@@ -119,6 +150,14 @@ func (c *Config) validate() error {
 	case "", IssueNone, IssuePseudonym, IssueReauth, IssueBoth: // 空（Config をコードで作ったとき）は none と同じ
 	default:
 		return errors.New("RADIUS_IDENTITY_ISSUE must be none, pseudonym, reauth or both")
+	}
+	switch c.CUI {
+	case "", CUIOff, CUIRequested, CUIAlways: // 空（Config をコードで作ったとき）は off と同じ
+	default:
+		return errors.New("RADIUS_CUI must be off, requested or always")
+	}
+	if c.CUIPeriod != 0 && !cui.ValidPeriod(c.CUIPeriod) {
+		return errors.New("RADIUS_CUI_PERIOD must be 2h to 744h in whole hours")
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/oyaguma3/aka-radius/internal/acct/radius"
 	"github.com/oyaguma3/aka-radius/internal/acct/store"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/logging"
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
@@ -34,12 +35,71 @@ type Processor struct {
 	maskIMSI bool
 	// pseudonyms は仮名の鍵（SetPseudonymKeys で渡す。なければ User-Name の仮名を読まない）
 	pseudonyms *pseudonym.Holder
+	// cuiKeys は CUI の鍵（SetCUI で渡す。なければ回転の CUI を読まない）、fixedCUI は固定の CUI の値から加入者を引く口
+	cuiKeys  *cui.Holder
+	fixedCUI FixedCUILookup
 	// now は現在時刻を返す（試験用）。
 	now func() time.Time
 }
 
 // SetPseudonymKeys は仮名の鍵の入れ物を渡す（SIGHUP の読み直しで中身が差し替わる）。
 func (p *Processor) SetPseudonymKeys(h *pseudonym.Holder) { p.pseudonyms = h }
+
+// FixedCUILookup は、固定の CUI の値を持ち、ルールにそのテナントを持つ加入者を引く（subscriber.Store）。
+type FixedCUILookup interface {
+	FixedCUIForTenant(ctx context.Context, value string, tenantID int64, limit int) (imsis []string, total int64, err error)
+}
+
+// SetCUI は CUI の鍵の入れ物と、固定の CUI の値から加入者を引く口を渡す。
+func (p *Processor) SetCUI(keys *cui.Holder, fixed FixedCUILookup) {
+	p.cuiKeys, p.fixedCUI = keys, fixed
+}
+
+// cuiHint は、Chargeable-User-Identity から決めた IMSI（決められなければ空）と、範囲が合わずに使わなかった値の持ち主。
+type cuiHint struct {
+	imsi string
+	// mismatchIMSI は、回転の値を戻せたが範囲が合わなかったときの IMSI（ログに出す。集計には使わない）
+	mismatchIMSI string
+}
+
+// cuiIMSI は Chargeable-User-Identity から IMSI を取り出す（MVP の設計概要 §8.7）。
+//
+// どちらの値も、その Accounting の刻印のテナントの中でだけ使う（ほかのテナントに向けた値・ほかのテナントの加入者の値を
+// 持ち込まれても、その加入者の利用に数えない）。刻印のない Accounting では使わない。
+// 回転の値は鍵で戻し、範囲（刻印のテナントと Operator-Name の組）が合うものだけを使う。期間は見ない（長いセッションでも決められるように）。
+// 固定の値は、その値を持ち、ルールに刻印のテナントを持つ加入者が 1 人だけのときに使う。
+func (p *Processor) cuiIMSI(ctx context.Context, log *slog.Logger, a *radius.AccountingAttributes, stampTenant int64) cuiHint {
+	log = log.With("acct_session_id", a.AcctSessionID)
+	switch {
+	case a.CUI == "":
+	case cui.IsRotatingForm(a.CUI):
+		keys := p.cuiKeys.Current()
+		if keys == nil {
+			log.Debug("no CUI keys (the Chargeable-User-Identity is not used)", "event_id", "ACCT_CUI_UNREADABLE", "reason", "no_key")
+			return cuiHint{}
+		}
+		d, err := keys.Decode(a.CUI, p.now())
+		if err != nil {
+			log.Debug("cannot decode the Chargeable-User-Identity (not used)", "event_id", "ACCT_CUI_UNREADABLE", "reason", "decode", "error", err.Error())
+			return cuiHint{}
+		}
+		if !d.InScope(cui.Scope{TenantID: stampTenant, OperatorName: a.OperatorName}) {
+			return cuiHint{mismatchIMSI: d.IMSI}
+		}
+		return cuiHint{imsi: d.IMSI}
+	case cui.ValidFixed(a.CUI) && p.fixedCUI != nil && stampTenant > 0:
+		imsis, total, err := p.fixedCUI.FixedCUIForTenant(ctx, a.CUI, stampTenant, 1)
+		if err != nil {
+			// 決められないだけで、Accounting は続ける（User-Name かセッションで決まることが多い）
+			log.Error("failed to look up the fixed Chargeable-User-Identity (not used)", "event_id", "ACCT_CUI_LOOKUP_ERR", "error", err.Error())
+			return cuiHint{}
+		}
+		if total == 1 && len(imsis) == 1 {
+			return cuiHint{imsi: imsis[0]}
+		}
+	}
+	return cuiHint{}
+}
 
 // userNameIMSI は User-Name から IMSI を取り出す。永続 ID の形ならその IMSI、仮名なら鍵で戻した IMSI、ほかは空。
 // AP は EAP の Identity を User-Name に写すので、仮名で認証した端末の Accounting の User-Name は仮名になる。
@@ -100,6 +160,13 @@ func (p *Processor) Process(ctx context.Context, a *radius.AccountingAttributes,
 	if nas == "" {
 		nas = a.NasIPAddress
 	}
+	stampTenant := p.stampTenant(ctx, log, a, srcIP)
+	// IMSI の手がかりは、CUI、User-Name の順（Class のセッションと前回の記録があれば、そちらが先。store.accountScript）
+	hint := p.cuiIMSI(ctx, log, a, stampTenant)
+	hintIMSI := hint.imsi
+	if hintIMSI == "" {
+		hintIMSI = p.userNameIMSI(a.UserName)
+	}
 	rec := store.Record{
 		Kind:             kind,
 		SeenKey:          store.SeenKey(srcIP, nas, a.AcctSessionID),
@@ -107,8 +174,8 @@ func (p *Processor) Process(ctx context.Context, a *radius.AccountingAttributes,
 		Seconds:          uint64(a.SessionTime),
 		InOctets:         a.InputTotal(),
 		OutOctets:        a.OutputTotal(),
-		StampTenant:      p.stampTenant(ctx, log, a, srcIP),
-		UserNameIMSI:     p.userNameIMSI(a.UserName),
+		StampTenant:      stampTenant,
+		UserNameIMSI:     hintIMSI,
 		Day:              place.Day,
 		Now:              now,
 		NasIP:            srcIP,
@@ -122,6 +189,17 @@ func (p *Processor) Process(ctx context.Context, a *radius.AccountingAttributes,
 		log.Error("failed to record accounting (no response, the NAS will retransmit)",
 			"event_id", "VALKEY_CONN_ERR", "acct_session_id", a.AcctSessionID, "error", err.Error())
 		return err
+	}
+	if hint.mismatchIMSI != "" {
+		// 範囲の合わない回転の値。Class のセッションで IMSI が決まった（CUI を使う場面でなかった）ときと再送では DEBUG にとどめる
+		// （Access-Request と Accounting で Operator-Name の付け方が違う NAS で、Accounting のたびに WARN を出さない）
+		level := slog.LevelWarn
+		if res.SessionFound || res.Duplicate {
+			level = slog.LevelDebug
+		}
+		log.Log(ctx, level, "Chargeable-User-Identity was issued for another tenant or Operator-Name (not used)",
+			"event_id", "ACCT_CUI_SCOPE_MISMATCH", "acct_session_id", a.AcctSessionID, "tenant_id", stampTenant,
+			"operator_name", a.OperatorName, "cui_imsi", logging.MaskIMSI(hint.mismatchIMSI, p.maskIMSI))
 	}
 	p.logResult(log, kind, a, res, place)
 	return nil

@@ -14,6 +14,7 @@ import (
 	"github.com/oyaguma3/aka-radius/internal/auth/source"
 	"github.com/oyaguma3/aka-radius/internal/auth/source/sourcetest"
 	"github.com/oyaguma3/aka-radius/internal/auth/store"
+	"github.com/oyaguma3/aka-radius/internal/cui"
 	"github.com/oyaguma3/aka-radius/internal/envconf"
 	"github.com/oyaguma3/aka-radius/internal/pseudonym"
 	"github.com/oyaguma3/aka-radius/internal/radiussrv"
@@ -46,6 +47,8 @@ type itEnv struct {
 	lastReq *radius.Packet
 	// stamps は Access-Request に付けるテナントの刻印（既定は itTenant の 1 つ）。
 	stamps []string
+	// extra は Access-Request に属性を足す（CUI・Operator-Name の試験）。
+	extra func(*radius.Packet)
 }
 
 // itTenant は結合試験のテナントの ID。
@@ -61,6 +64,12 @@ func startAuth(t *testing.T) *itEnv {
 
 // startAuthWith は、設定を変え（configure）、仮名の鍵（keys）を渡して auth を立てる。
 func startAuthWith(t *testing.T, configure func(*config.Config), keys *pseudonym.Holder) *itEnv {
+	t.Helper()
+	return startAuthCUI(t, configure, keys, nil)
+}
+
+// startAuthCUI は、startAuthWith に加えて CUI の鍵（cuiKeys）を渡して auth を立てる。
+func startAuthCUI(t *testing.T, configure func(*config.Config), keys *pseudonym.Holder, cuiKeys *cui.Holder) *itEnv {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	mr.HSet("client:127.0.0.1", "secret", itSecret, "trust_stamp", "1")
@@ -99,7 +108,7 @@ func startAuthWith(t *testing.T, configure func(*config.Config), keys *pseudonym
 	if configure != nil {
 		configure(cfg)
 	}
-	srv := newServer(cfg, vc, registry, keys)
+	srv := newServer(cfg, vc, registry, keys, cuiKeys)
 	go func() { _ = srv.Serve(pc) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -130,6 +139,9 @@ func (e *itEnv) exchange(t *testing.T, userName string, eapMsg, state []byte) *r
 	for _, v := range e.stamps {
 		p.Add(rfc2865.VendorSpecific_Type, vsa(v))
 	}
+	if e.extra != nil {
+		e.extra(p)
+	}
 	radiussrv.SetMessageAuthenticator(p, []byte(itSecret), p.Authenticator)
 	e.lastReq = p
 	return e.send(t, p)
@@ -158,6 +170,9 @@ func (e *itEnv) stampsOnly(t *testing.T, userName string, eapMsg, state []byte) 
 	_ = rfc2865.State_Set(p, state)
 	for _, v := range e.stamps {
 		p.Add(rfc2865.VendorSpecific_Type, vsa(v))
+	}
+	if e.extra != nil {
+		e.extra(p)
 	}
 	radiussrv.SetMessageAuthenticator(p, []byte(itSecret), p.Authenticator)
 	e.lastReq = p
